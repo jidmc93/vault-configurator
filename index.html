@@ -5,6 +5,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>VAULT configurator</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%23e0a96d'/></svg>">
   <script
     type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
   <style>
@@ -1143,7 +1144,7 @@
     function fixLayer(l, i) { const base = i === 0 ? null : baseFamily(); const allowed = base ? META.allowed[base] : ['S', 'M', 'L', 'XL']; if (!allowed.includes(l.layout)) l.layout = allowed[0]; if (FAM[l.layout] === 'XL') l.height = 1; const fams = META.layouts[l.layout]; const pats = META.patterns[l.height]; l.facades = fams.map((f, c) => { const cur = l.facades && l.facades[c]; return cur && pats.some(p => JSON.stringify(p) === JSON.stringify(cur)) ? cur : pats[0] }) }
 
     /* ---------------------------------------------------------------- tabs */
-    function showTab(id) { if (id === 'plates') id = 'setup'; if (!$('#tab-' + id)) id = 'stack'; state.tab = id; document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b.dataset.tab === id)); document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.id === 'tab-' + id)); save(); if (id === 'stack' && window.updateMini3dColors) window.updateMini3dColors() }
+    function showTab(id) { if (id === 'plates') id = 'setup'; if (!$('#tab-' + id)) id = 'stack'; state.tab = id; document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b.dataset.tab === id)); document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.id === 'tab-' + id)); save(); if (window.updateMini3dColors) window.updateMini3dColors() }
     document.querySelectorAll('nav button').forEach(b => b.onclick = () => showTab(b.dataset.tab));
 
     /* ---------------------------------------------------------------- stack editor (top layer first) */
@@ -1203,6 +1204,173 @@
       if (type === 'Sustainers') { const a = CAL.sustainers[family] && CAL.sustainers[family][unit]; return a ? { ...a, src: `/assets/sustainer-sheets-${family.toLowerCase()}.png` } : null }
       if (!CAL.vertical[unit] || (family === 'XL' && unit !== 1)) return null; return { x: CAL.horizontal[family], y: CAL.vertical[unit].y, width: CAL.widths[family], height: CAL.vertical[unit].height, src: `/assets/facade-only-${family.toLowerCase()}${unit}.png` }
     }
+    const PNG_CACHE = new Map(), CROP_CACHE = new Map();
+    let schematicRedrawPending = false;
+    function parseHex(h) {
+      const m = String(h || '#808080').trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+      if (!m) return [128, 128, 128];
+      const s = m[1].length === 3 ? m[1].replace(/./g, c => c + c) : m[1];
+      return [parseInt(s.slice(0, 2), 16), parseInt(s.slice(2, 4), 16), parseInt(s.slice(4, 6), 16)];
+    }
+    function mixHex(a, b, t) {
+      const [r1, g1, b1] = parseHex(a), [r2, g2, b2] = parseHex(b);
+      const c = (u, v) => Math.round(u + (v - u) * t).toString(16).padStart(2, '0');
+      return `#${c(r1, r2)}${c(g1, g2)}${c(b1, b2)}`;
+    }
+    function partCol({ groupPrefix, kind, nameRe, fallback = 'main' } = {}) {
+      const s = state.settings;
+      if (bom && bom.parts) {
+        const match = bom.parts.find(p =>
+          (!groupPrefix || (p.group || '').startsWith(groupPrefix)) &&
+          (!kind || p.kind === kind) &&
+          (!nameRe || nameRe.test(p.name || ''))
+        );
+        if (match) return s.filaments[s.roles[match.role] ?? 0].color;
+      }
+      if (kind && s.kindRoles && s.kindRoles[kind]) return slotColor(s.kindRoles[kind]);
+      return slotColor(fallback);
+    }
+    function scheduleSchematicRedraw() {
+      if (schematicRedrawPending) return;
+      schematicRedrawPending = true;
+      requestAnimationFrame(() => { schematicRedrawPending = false; drawSchematic() });
+    }
+    function ensureImageLoaded(src) {
+      let entry = PNG_CACHE.get(src);
+      if (!entry) {
+        const img = new Image();
+        entry = { img, loaded: false, failed: false };
+        img.onload = () => { entry.loaded = true; scheduleSchematicRedraw() };
+        img.onerror = () => { entry.failed = true };
+        img.src = src;
+        PNG_CACHE.set(src, entry);
+      }
+      return entry;
+    }
+    function shadeRgb(rgb, lum, base, liftDark = true) {
+      let k = lum / base;
+      k = k <= 1 ? (0.14 + 0.86 * k) : Math.min(1.24, 1 + (k - 1) * 0.52);
+      const br = (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255;
+      const minFloor = liftDark && br < 0.22 ? (lum / 255) * (0.25 - br) * 240 : 0;
+      const hi = k > 1.02 ? (k - 1.02) * 155 : 0;
+      return [
+        Math.max(0, Math.min(255, Math.round(rgb[0] * k + minFloor + hi))),
+        Math.max(0, Math.min(255, Math.round(rgb[1] * k + minFloor + hi))),
+        Math.max(0, Math.min(255, Math.round(rgb[2] * k + minFloor + hi))),
+      ];
+    }
+    function getTintedCropUrl(src, v, opts) {
+      const entry = ensureImageLoaded(src);
+      if (!entry.loaded) return null;
+      const key = `${src}|${v.x},${v.y},${v.width},${v.height}|${opts.type}|${opts.unit}|${opts.bodyCol}|${opts.roofCol}|${opts.latchCol}|${opts.pinsCol}|${opts.labelCol}|${opts.keyCol}|${opts.keyCapCol}|${opts.keyMode}`;
+      if (CROP_CACHE.has(key)) return CROP_CACHE.get(key);
+      const fw = v.width, fh = v.height;
+      const cvs = document.createElement('canvas'); cvs.width = fw; cvs.height = fh;
+      const ctx = cvs.getContext('2d');
+      ctx.drawImage(entry.img, v.x, v.y, fw, fh, 0, 0, fw, fh);
+      const imgData = ctx.getImageData(0, 0, fw, fh);
+      const d = imgData.data;
+      const bodyRgb = parseHex(opts.bodyCol), roofRgb = parseHex(opts.roofCol),
+        latchRgb = parseHex(opts.latchCol), pinsRgb = parseHex(opts.pinsCol),
+        labelRgb = parseHex(opts.labelCol), keyRgb = parseHex(opts.keyCol),
+        keyCapRgb = parseHex(opts.keyCapCol), steelRgb = [48, 52, 58];
+      const dualFlap = opts.type === 'Sustainers' && fw >= 800;
+      const flapRanges = opts.type === 'Sustainers'
+        ? (dualFlap ? [[145, 299], [fw - 299, fw - 145]] : [[fw / 2 - 76, fw / 2 + 76]])
+        : [];
+      const flapMaxY = opts.unit === 1 ? 148 : 182;
+      const keyCx = fw / 2, keyCy = fh - 65;
+
+      for (let py = 0; py < fh; py++) {
+        for (let px = 0; px < fw; px++) {
+          const idx = (py * fw + px) * 4;
+          const a = d[idx + 3];
+          if (a < 8) continue;
+          const lum = 0.299 * d[idx] + 0.587 * d[idx + 1] + 0.114 * d[idx + 2];
+          let out;
+
+          if (opts.type === 'Sustainers') {
+            // Preserve small M4 metal screw heads on extreme borders & L/XL bottom center as neutral gunmetal
+            const isEdgeBolt = (px <= 28 || px >= fw - 29) && (
+              (opts.unit === 1 && ((py >= 40 && py <= 72) || (py >= 92 && py <= 125))) ||
+              (opts.unit === 2 && ((py >= 40 && py <= 72) || (py >= 184 && py <= 216))) ||
+              (opts.unit === 4 && ((py >= 40 && py <= 71) || (py >= 242 && py <= 275) || (py >= 442 && py <= 474)))
+            );
+            const isBottomBolt = fw >= 800 && Math.abs(px - fw / 2) <= 16 && py >= fh - 30;
+            if ((isEdgeBolt || isBottomBolt) && lum < 105) {
+              out = shadeRgb(steelRgb, lum, 55, false);
+            } else {
+              // Check latch flaps (1 center flap on S/M, 2 flaps on L/XL)
+              let inFlap = false, flapMid = 0;
+              if (py <= flapMaxY) {
+                for (let f = 0; f < flapRanges.length; f++) {
+                  if (px >= flapRanges[f][0] && px <= flapRanges[f][1]) {
+                    inFlap = true; flapMid = (flapRanges[f][0] + flapRanges[f][1]) / 2; break;
+                  }
+                }
+              }
+              if (inFlap) {
+                const inPinSlot = Math.abs(px - flapMid) <= 34 && py >= 56 && py <= 88 && lum >= 98;
+                if (inPinSlot) {
+                  out = shadeRgb(pinsRgb, lum, 138);
+                } else if (lum <= 88) {
+                  out = shadeRgb(latchRgb, lum, 54);
+                } else if (lum < 114) {
+                  const cL = shadeRgb(latchRgb, lum, 54), cB = shadeRgb(py < 41 ? roofRgb : bodyRgb, lum, 148);
+                  const wL = (114 - lum) / 26;
+                  out = [Math.round(cB[0] + (cL[0] - cB[0]) * wL), Math.round(cB[1] + (cL[1] - cB[1]) * wL), Math.round(cB[2] + (cL[2] - cB[2]) * wL)];
+                } else {
+                  out = shadeRgb(py < 41 ? roofRgb : bodyRgb, lum, 148);
+                }
+              } else {
+                // Sustainer label plate (1U S/M left gap, 1U L/XL center, 2U/4U left edge)
+                const inLbl = opts.unit === 1
+                  ? (fw >= 800 ? (Math.abs(px - fw / 2) <= 53 && py >= 38 && py <= 98) : (px >= (fw < 500 ? 25 : 85) && px <= (fw < 500 ? 132 : 192) && py >= 38 && py <= 98))
+                  : (px >= 4 && px <= 137 && py >= 127 && py <= 189);
+                if (inLbl && lum <= 96) {
+                  out = shadeRgb(labelRgb, lum, 55);
+                } else if (inLbl && lum < 115) {
+                  const cL = shadeRgb(labelRgb, lum, 55), cB = shadeRgb(bodyRgb, lum, 148);
+                  const wL = (115 - lum) / 19;
+                  out = [Math.round(cB[0] + (cL[0] - cB[0]) * wL), Math.round(cB[1] + (cL[1] - cB[1]) * wL), Math.round(cB[2] + (cL[2] - cB[2]) * wL)];
+                } else {
+                  out = shadeRgb(py < 41 ? roofRgb : bodyRgb, lum, 148);
+                }
+              }
+            }
+          } else {
+            // Drawers facade crop
+            const dx = px - keyCx, dy = py - keyCy, kdy = py - (fh - 70);
+            const inKeyCircle = opts.keyMode === 'key' && (dx * dx + kdy * kdy) <= 57 * 57;
+            if (inKeyCircle) {
+              const ax = Math.abs(dx);
+              const inKeyCap = Math.abs(dy) <= 16 && ax <= 48 && (ax <= 32 || (ax - 32) * (ax - 32) + dy * dy <= 16 * 16) && lum >= 62;
+              if (inKeyCap) {
+                out = shadeRgb(keyCapRgb, lum, 152);
+              } else if (lum <= 96) {
+                out = shadeRgb(keyRgb, lum, 48);
+              } else if (lum < 116) {
+                const cK = shadeRgb(keyRgb, lum, 48), cB = shadeRgb(bodyRgb, lum, 148);
+                const wK = (116 - lum) / 20;
+                out = [Math.round(cB[0] + (cK[0] - cB[0]) * wK), Math.round(cB[1] + (cK[1] - cB[1]) * wK), Math.round(cB[2] + (cK[2] - cB[2]) * wK)];
+              } else {
+                out = shadeRgb(bodyRgb, lum, 148);
+              }
+            } else {
+              const inLabel = px <= 140 && py >= fh - 86 && py <= fh - 16;
+              out = shadeRgb(inLabel ? labelRgb : bodyRgb, lum, 148);
+            }
+          }
+          d[idx] = out[0]; d[idx + 1] = out[1]; d[idx + 2] = out[2];
+        }
+      }
+      ctx.putImageData(imgData, 0, 0);
+      const url = cvs.toDataURL('image/png');
+      if (CROP_CACHE.size > 48) CROP_CACHE.delete(CROP_CACHE.keys().next().value);
+      CROP_CACHE.set(key, url);
+      return url;
+    }
+
     function drawSchematic() {
       const st = state.stack, box = $('#schematic'); box.replaceChildren(); if (!st.layers.length) { box.append(el('p', { class: 'note' }, 'Add a layer to see what you are building.')); return }
       const px = CAL.pxPerMm, fam = FAM[st.layers[0].layout], W = WIDTH[fam], Wpx = W * px, D = 156.1 + (st.depth - 3) * 42, gap = CAL.gapMm * px, m = st.mods || {}, roof = st.roof || {};
@@ -1219,33 +1387,96 @@
       const leftPad = (wheelR ? WHEEL_OUT + WHEEL_W : 0) * px + 40, rightPad = (wheelR ? WHEEL_OUT + WHEEL_W : 0) * px + 760 + (hasBack ? Wpx + 60 : 0);
       const vw = leftPad + Wpx + rightPad, vh = top + stackPx + bottom;
       const root = svg('svg', { viewBox: `0 0 ${vw} ${vh}` }), g = svg('g', { transform: `translate(${leftPad},${top})` }); root.append(g);
-      const mainCol = slotColor('main'), boxCol = slotColor('box'), knobCol = slotColor('knob'), accentCol = slotColor('accent'), tpuCol = slotColor('tpu');
-      const defs = svg('defs'); defs.innerHTML = `<linearGradient id="gm" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="${mainCol}"/><stop offset="1" stop-color="${mainCol}" stop-opacity="0.72"/></linearGradient><linearGradient id="gd" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="${knobCol}"/><stop offset="1" stop-color="${knobCol}" stop-opacity="0.72"/></linearGradient><linearGradient id="gt" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="${tpuCol}"/><stop offset=".5" stop-color="${tpuCol}" stop-opacity="0.75"/><stop offset="1" stop-color="${tpuCol}"/></linearGradient><pattern id="peg" width="24" height="24" patternUnits="userSpaceOnUse"><rect width="24" height="24" fill="${mainCol}" fill-opacity=".45"/><circle cx="12" cy="12" r="4" fill="${accentCol}" fill-opacity=".85"/></pattern>`; root.append(defs);
+      const mainCol = partCol({ kind: 'module', fallback: 'main' }),
+        boxCol = partCol({ kind: 'box', fallback: 'box' }),
+        knobCol = slotColor('knob'),
+        accentCol = slotColor('accent'),
+        tpuCol = partCol({ kind: 'tyre (TPU)', fallback: 'tpu' }),
+        baseCol = partCol({ groupPrefix: 'Mods · base', kind: 'base & wheels', nameRe: /Base/i, fallback: 'main' }),
+        feetCol = partCol({ groupPrefix: 'Mods · base', kind: 'base & wheels', nameRe: /Feet/i, fallback: 'knob' }),
+        roofMainCol = partCol({ groupPrefix: 'Roof ·', kind: 'roof', nameRe: /Roof(?! Handle)/i, fallback: 'main' }),
+        roofHandleCol = partCol({ groupPrefix: 'Roof ·', kind: 'roof', nameRe: /Handle/i, fallback: 'knob' }),
+        pulloutCol = partCol({ groupPrefix: 'Mods · pull-out handle', kind: 'backbone & handles', nameRe: /Pull-out Handle$/i, fallback: 'knob' }),
+        backboneCol = partCol({ groupPrefix: 'Mods · backbone', kind: 'backbone & handles', nameRe: /Backbone/i, fallback: 'knob' }),
+        connCol = partCol({ groupPrefix: 'Mods · backbone', kind: 'backbone & handles', nameRe: /Connector/i, fallback: 'knob' }),
+        stationaryCol = partCol({ groupPrefix: 'Mods · stationary handle', kind: 'backbone & handles', nameRe: /Stationary Handle/i, fallback: 'knob' }),
+        pegCol = partCol({ groupPrefix: 'Mods · pegboard', kind: 'pegboard', fallback: 'main' }),
+        wallCol = partCol({ groupPrefix: 'Mods · wall mount', kind: 'wall mount', nameRe: /Wall Mount$/i, fallback: 'main' }),
+        wall2Col = partCol({ groupPrefix: 'Mods · wall mount', kind: 'wall mount', nameRe: /Second Part/i, fallback: 'main' });
+      const defs = svg('defs');
+      defs.innerHTML = `<linearGradient id="gm" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="${roofMainCol}"/><stop offset="1" stop-color="${mixHex(roofMainCol, '#000000', 0.25)}"/></linearGradient>`
+        + `<linearGradient id="gb" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="${baseCol}"/><stop offset="1" stop-color="${mixHex(baseCol, '#000000', 0.25)}"/></linearGradient>`
+        + `<linearGradient id="gd" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="${knobCol}"/><stop offset="1" stop-color="${mixHex(knobCol, '#000000', 0.25)}"/></linearGradient>`
+        + `<linearGradient id="gt" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="${tpuCol}"/><stop offset=".5" stop-color="${mixHex(tpuCol, '#ffffff', 0.14)}"/><stop offset="1" stop-color="${tpuCol}"/></linearGradient>`
+        + `<pattern id="peg" width="24" height="24" patternUnits="userSpaceOnUse"><rect width="24" height="24" fill="${pegCol}" fill-opacity=".68"/><circle cx="12" cy="12" r="4" fill="#111419" fill-opacity=".75"/></pattern>`;
+      root.append(defs);
       const R = (x, y, w, h, fill, extra = {}) => g.append(svg('rect', { x, y, width: w, height: h, fill, stroke: '#55595d', 'stroke-width': 1, rx: 4, ...extra }));
       const T = (x, y, t, anchor = 'start') => g.append(svg('text', { x, y, 'text-anchor': anchor, class: 'svgtxt' }, t));
       const LX = Wpx + (wheelR ? WHEEL_OUT + WHEEL_W : 0) * px + 36;
       const floorY = stackPx;
       const legend = [], lh = 32; // [y, lines[]] collected, then laid out without overlaps
-      if (baseH) { R(0, floorY + gap, Wpx, baseH * px, 'url(#gm)'); legend.push([floorY + gap + baseH * px / 2, [`${fam}${st.depth} base`]]) }
-      if (feetH) R(Wpx / 2 - FEET_W / 2 * px, floorY + gap + baseH * px, FEET_W * px, feetH * px, 'url(#gd)');
+      if (baseH) { R(0, floorY + gap, Wpx, baseH * px, 'url(#gb)'); legend.push([floorY + gap + baseH * px / 2, [`${fam}${st.depth} base`]]) }
+      if (feetH) R(Wpx / 2 - FEET_W / 2 * px, floorY + gap + baseH * px, FEET_W * px, feetH * px, feetCol);
       if (wheelR) {
         const cy = floorY + gap + baseH * px / 2, wy = cy - WHEEL_D / 2 * px;
         [[-(WHEEL_OUT + WHEEL_W) * px, -WHEEL_OUT * px, 0], [Wpx + WHEEL_OUT * px, Wpx + (WHEEL_OUT + WHEEL_W) * px, Wpx]].forEach(([x0, x1, bx]) => {
           g.append(svg('line', { x1: bx, y1: cy, x2: (x0 + x1) / 2, y2: cy, stroke: '#8e9296', 'stroke-width': 16 * px }));
-          R(x0, wy, x1 - x0, WHEEL_D * px, 'url(#gt)', { rx: WHEEL_W * px / 2, stroke: '#111' }); for (let k = 1; k < 10; k++)g.append(svg('line', { x1: x0 + 4, y1: wy + k * WHEEL_D * px / 10, x2: x1 - 4, y2: wy + k * WHEEL_D * px / 10, stroke: '#55595d', 'stroke-width': 2 }))
+          R(x0, wy, x1 - x0, WHEEL_D * px, 'url(#gt)', { rx: WHEEL_W * px / 2, stroke: '#111' }); for (let k = 1; k < 10; k++)g.append(svg('line', { x1: x0 + 4, y1: wy + k * WHEEL_D * px / 10, x2: x1 - 4, y2: wy + k * WHEEL_D * px / 10, stroke: mixHex(tpuCol, '#000000', 0.45), 'stroke-width': 2 }))
         });
         legend.push([cy + WHEEL_D / 2 * px - 20, ['wheels Ø160, TPU tyres, M16 axle']])
       }
       let y = 0; const rowY = [];
       [...rows].reverse().forEach((r, ri) => {
-        const i = rows.length - 1 - ri, l = r.layer, layoutW = r.colW.reduce((a, b) => a + b, 0); let x = (Wpx - layoutW) / 2;
+        const i = rows.length - 1 - ri, l = r.layer, gp = `L${i + 1} ·`, layoutW = r.colW.reduce((a, b) => a + b, 0); let x = (Wpx - layoutW) / 2;
+        const lBodyCol = partCol({ groupPrefix: gp, kind: 'facade', fallback: 'main' });
+        const lSustRoofCol = partCol({ groupPrefix: gp, kind: 'roof', nameRe: /Roof/i, fallback: 'main' });
+        const lLatchCol = partCol({ groupPrefix: gp, kind: l.type === 'Sustainers' ? 'hinges & locks' : 'lock mechanism', nameRe: l.type === 'Sustainers' ? /LOCK/i : /Latch/i, fallback: 'accent' });
+        const lPinsCol = partCol({ groupPrefix: gp, kind: 'hinges & locks', nameRe: /PINS/i, fallback: 'accent' });
+        const lSustLabelCol = partCol({ groupPrefix: gp, kind: 'hinges & locks', nameRe: /Label/i, fallback: 'accent' });
+        const lDrawerLabelCol = partCol({ groupPrefix: gp, kind: 'lock mechanism', nameRe: /^Label$/i, fallback: 'main' });
+        const lKeyCol = partCol({ groupPrefix: gp, kind: 'lock mechanism', nameRe: /Key \(|Hidden Key/i, fallback: 'knob' });
+        const lKeyCapCol = partCol({ groupPrefix: gp, kind: 'lock mechanism', nameRe: /Key Cap/i, fallback: 'accent' });
+
         r.cols.forEach((parts, c) => {
           let py = y; parts.forEach(p => {
             const cw = r.colW[c], v = p.crop; const fw = v ? v.width : cw, fh = v ? v.height : CAL.vertical[p.unit].height, fx = x + (cw - fw) / 2;
-            if (v) { const crop = svg('svg', { x: fx, y: py, width: fw, height: fh, viewBox: `${v.x} ${v.y} ${fw} ${fh}`, overflow: 'hidden' }); const img = svg('image', { href: v.src, width: 1600, height: 1200 }); img.addEventListener('error', () => { crop.replaceChildren(); crop.append(svg('rect', { x: v.x, y: v.y, width: fw, height: fh, fill: mainCol, stroke: '#55595d' })) }); crop.append(img); crop.append(svg('rect', { x: v.x, y: v.y, width: fw, height: fh, fill: mainCol, 'fill-opacity': '0.55', style: 'mix-blend-mode:multiply;pointer-events:none;' })); g.append(crop) }
-            else R(fx, py, fw, fh, mainCol);
-            if (l.type === 'Drawers') { const cx = fx + fw / 2, cy = py + fh - 65; if (l.key !== 'key') { g.append(svg('circle', { cx, cy, r: 48, fill: mainCol, stroke: l.key === 'hidden' ? knobCol : 'none', 'stroke-width': 3 })); if (l.key === 'hidden') g.append(svg('rect', { x: cx - 30, y: cy - 9, width: 60, height: 18, rx: 9, fill: knobCol, stroke: '#3b3e41', 'stroke-width': 2 })) } else { g.append(svg('circle', { cx, cy, r: 24, fill: knobCol, 'fill-opacity': '0.85' })) } g.append(svg('rect', { x: fx + 12, y: py + fh / 2 - 12, width: 10, height: 24, rx: 3, fill: accentCol })); g.append(svg('rect', { x: fx + fw - 22, y: py + fh / 2 - 12, width: 10, height: 24, rx: 3, fill: accentCol })) }
-            if (l.type === 'Sustainers') { g.append(svg('rect', { x: fx + 28, y: py + 20, width: 32, height: 16, rx: 4, fill: accentCol })); g.append(svg('rect', { x: fx + fw - 60, y: py + 20, width: 32, height: 16, rx: 4, fill: accentCol })) }
+            const facRe = new RegExp(`${p.family}(?:\\s+Facade\\s+|\\s*)${p.unit}F`, 'i');
+            const hasExactFac = l.type === 'Drawers' && bom && bom.parts && bom.parts.some(bp => (bp.group || '').startsWith(gp) && bp.kind === 'facade' && facRe.test(bp.name || ''));
+            const layerMain = hasExactFac ? partCol({ groupPrefix: gp, kind: 'facade', nameRe: facRe, fallback: 'main' }) : lBodyCol;
+            if (v) {
+              const tinted = getTintedCropUrl(v.src, v, {
+                type: l.type, unit: p.unit, bodyCol: layerMain, roofCol: lSustRoofCol,
+                latchCol: lLatchCol, pinsCol: lPinsCol,
+                labelCol: l.type === 'Sustainers' ? lSustLabelCol : lDrawerLabelCol,
+                keyCol: lKeyCol, keyCapCol: lKeyCapCol, keyMode: l.key || 'key'
+              });
+              if (tinted) {
+                g.append(svg('image', { x: fx, y: py, width: fw, height: fh, href: tinted }));
+              } else {
+                const crop = svg('svg', { x: fx, y: py, width: fw, height: fh, viewBox: `${v.x} ${v.y} ${fw} ${fh}`, overflow: 'hidden' });
+                const img = svg('image', { href: v.src, width: 1600, height: 1200 });
+                img.addEventListener('error', () => { crop.replaceChildren(); crop.append(svg('rect', { x: v.x, y: v.y, width: fw, height: fh, fill: layerMain, stroke: '#55595d' })) });
+                crop.append(img);
+                crop.append(svg('rect', { x: v.x, y: v.y, width: fw, height: fh, fill: layerMain, 'fill-opacity': '0.55', style: 'mix-blend-mode:multiply;pointer-events:none;' }));
+                g.append(crop);
+                if (l.type === 'Sustainers') {
+                  const dual = fw >= 800;
+                  (dual ? [222, fw - 222] : [fw / 2]).forEach(mx => g.append(svg('rect', { x: fx + mx - 72, y: py + 4, width: 144, height: p.unit === 1 ? 136 : 168, rx: 10, fill: lLatchCol, stroke: '#1c2026', 'stroke-width': 1.5 })));
+                }
+              }
+            } else {
+              R(fx, py, fw, fh, layerMain);
+            }
+            if (l.type === 'Drawers') {
+              const cx = fx + fw / 2, cy = py + fh - 65;
+              if (l.key !== 'key') {
+                g.append(svg('circle', { cx, cy, r: 58, fill: layerMain, stroke: mixHex(layerMain, '#000000', 0.25), 'stroke-width': 1.5 }));
+                g.append(svg('circle', { cx, cy, r: 48, fill: layerMain, stroke: l.key === 'hidden' ? lKeyCol : mixHex(layerMain, '#000000', 0.2), 'stroke-width': l.key === 'hidden' ? 3 : 1 }));
+                if (l.key === 'hidden') g.append(svg('rect', { x: cx - 30, y: cy - 9, width: 60, height: 18, rx: 9, fill: lKeyCol, stroke: '#3b3e41', 'stroke-width': 2 }));
+              }
+              g.append(svg('rect', { x: fx + 12, y: py + fh / 2 - 12, width: 10, height: 24, rx: 3, fill: lLatchCol, stroke: 'rgba(0,0,0,0.35)', 'stroke-width': 1 }));
+              g.append(svg('rect', { x: fx + fw - 22, y: py + fh / 2 - 12, width: 10, height: 24, rx: 3, fill: lLatchCol, stroke: 'rgba(0,0,0,0.35)', 'stroke-width': 1 }));
+            }
             py += fh
           }); x += r.colW[c]
         });
@@ -1259,34 +1490,53 @@
         y += r.h + gap
       });
       if (roofH) {
-        const ry = -gap - roofH * px; if (roof.type === 'heavyweight') { R(0, ry, Wpx * 0.3, roofH * px, 'url(#gm)'); R(Wpx * 0.7, ry, Wpx * 0.3, roofH * px, 'url(#gm)'); R(Wpx * 0.3, ry + roofH * px - 12 * px, Wpx * 0.4, 12 * px, 'url(#gd)') }
-        else { R(0, ry, Wpx, roofH * px, roof.type === 'bowl' ? '#d6d8db' : 'url(#gm)'); if (roof.type === 'grid') { for (let gx = 42; gx < W; gx += 42)g.append(svg('line', { x1: gx * px, y1: ry, x2: gx * px, y2: ry + roofH * px, stroke: '#8c9094' })); if (roof.topHandle !== false) R(Wpx / 2 - HANDLE_W / 2 * px, ry - HANDLE_H * px, HANDLE_W * px, HANDLE_H * px, 'url(#gd)', { rx: 12 }) } }
+        const ry = -gap - roofH * px;
+        if (roof.type === 'heavyweight') {
+          R(0, ry, Wpx * 0.3, roofH * px, 'url(#gm)');
+          R(Wpx * 0.7, ry, Wpx * 0.3, roofH * px, 'url(#gm)');
+          R(Wpx * 0.3, ry + roofH * px - 12 * px, Wpx * 0.4, 12 * px, roofHandleCol);
+        } else {
+          R(0, ry, Wpx, roofH * px, 'url(#gm)');
+          if (roof.type === 'bowl') R(Wpx * 0.1, ry + 4 * px, Wpx * 0.8, roofH * px - 8 * px, mixHex(roofMainCol, '#000000', 0.18), { stroke: 'none', rx: 3 });
+          if (roof.type === 'grid') {
+            for (let gx = 42; gx < W; gx += 42) g.append(svg('line', { x1: gx * px, y1: ry, x2: gx * px, y2: ry + roofH * px, stroke: mixHex(roofMainCol, '#000000', 0.38) }));
+            if (roof.topHandle !== false) R(Wpx / 2 - HANDLE_W / 2 * px, ry - HANDLE_H * px, HANDLE_W * px, HANDLE_H * px, roofHandleCol, { rx: 12 });
+          }
+        }
         legend.push([ry + roofH * px / 2, [{ grid: 'grid roof' + (roof.topHandle !== false ? ' + top handle' : ''), table: 'table roof', bowl: 'bowl roof', undertable: 'under-table roof', heavyweight: 'heavyweight roof' }[roof.type]]])
       }
       if (casters) { const cy = floorY + gap + baseH * px + feetH * px + 30 * px;[0.15, 0.85].forEach(k => { g.append(svg('line', { x1: W * k * px, y1: cy - 30 * px, x2: W * k * px, y2: cy, stroke: '#8e9296', 'stroke-width': 6 })); g.append(svg('circle', { cx: W * k * px, cy: cy, r: 25 * px, fill: 'url(#gt)', stroke: '#111' })) }); legend.push([cy, ['4 casters, M8 (hardware)']]) }
       const bb = m.backbone && m.backbone !== 'none';
-      if (bb && m.pullout) { const hy = -(handleH + roofH + CAL.gapMm) * px; R(-14 * px, hy, 8 * px, handleH * px, '#9a9ea2'); R(Wpx + 6 * px, hy, 8 * px, handleH * px, '#9a9ea2'); R(-14 * px, hy, Wpx + 28 * px, 12 * px, 'url(#gd)', { rx: 10 }); legend.push([hy + 6, ['pull-out handle, M16 rods (on the backbone)']]) }
+      if (bb && m.pullout) { const hy = -(handleH + roofH + CAL.gapMm) * px; R(-14 * px, hy, 8 * px, handleH * px, '#9a9ea2'); R(Wpx + 6 * px, hy, 8 * px, handleH * px, '#9a9ea2'); R(-14 * px, hy, Wpx + 28 * px, 12 * px, pulloutCol, { rx: 10 }); legend.push([hy + 6, ['pull-out handle, M16 rods (on the backbone)']]) }
       // BACK view: everything bolted to the rear of the modules, drawn as a second elevation to the right
       const backMods = [bb && `backbone (${m.backbone})`, bb && m.stationary && 'stationary handle', bb && m.connectors && 'module connectors', m.pegboard && m.pegboard !== 'none' && `${m.pegboard === 'ikea' ? 'IKEA Skadis' : 'USSA'} pegboards`, m.wallmount && 'wall mounts'].filter(Boolean);
       if (backMods.length) {
         const BX = LX + 700; const b = svg('g', { transform: `translate(${BX},0)` }); g.append(b);
         const BR = (x, y, w, h, fill, extra = {}) => b.append(svg('rect', { x, y, width: w, height: h, fill, stroke: '#55595d', 'stroke-width': 1, rx: 3, ...extra }));
         b.append(svg('text', { x: 0, y: -14, class: 'svgtxt', fill: '#e0a96d' }, 'BACK (what is bolted on the rear)'));
-        rowY.forEach(r => BR(0, r.y, Wpx, r.h, '#2c2f32', { stroke: '#6a6e72' }));
-        if (roofH) BR(0, -gap - roofH * px, Wpx, roofH * px, '#2c2f32', { stroke: '#6a6e72' }); if (baseH) BR(0, floorY + gap, Wpx, baseH * px, '#2c2f32', { stroke: '#6a6e72' });
+        const rearSil = mixHex(mainCol, '#14171c', 0.42);
+        const rearRoof = mixHex(roofMainCol, '#14171c', 0.42);
+        const rearBase = mixHex(baseCol, '#14171c', 0.42);
+        rowY.forEach((r, idx) => {
+          const l = state.stack.layers[idx];
+          const lCol = partCol({ groupPrefix: `L${idx + 1} ·`, kind: l.type === 'Sustainers' ? 'module' : 'facade', fallback: 'main' });
+          BR(0, r.y, Wpx, r.h, mixHex(lCol, '#14171c', 0.42), { stroke: '#6a6e72' });
+        });
+        if (roofH) BR(0, -gap - roofH * px, Wpx, roofH * px, rearRoof || rearSil, { stroke: '#6a6e72' });
+        if (baseH) BR(0, floorY + gap, Wpx, baseH * px, rearBase || rearSil, { stroke: '#6a6e72' });
         rowY.forEach((r, i) => {
           const l = state.stack.layers[i], hU = Math.min(l.height, 2), boardH = (hU === 1 ? 47 : 99) * px; const n = l.height === 4 ? 2 : 1;
           for (let k = 0; k < n; k++) {
             const y0 = r.y + (r.h - n * boardH - (n - 1) * 6) / 2 + k * (boardH + 6);
             if (bb) {
-              if (m.backbone === 'wide') BR(0, y0, Wpx, boardH, 'url(#gd)'); else[0.08, 0.72].forEach(f => BR(Wpx * f, y0, Wpx * 0.2, boardH, 'url(#gd)'));
+              if (m.backbone === 'wide') BR(0, y0, Wpx, boardH, backboneCol); else [0.08, 0.72].forEach(f => BR(Wpx * f, y0, Wpx * 0.2, boardH, backboneCol));
               [0.1, 0.3, 0.7, 0.9].forEach(f => b.append(svg('circle', { cx: Wpx * f, cy: y0 + boardH / 2, r: 5, fill: '#9a9ea2' })))
             }
-            if (m.pegboard && m.pegboard !== 'none') BR(Wpx * (bb && m.backbone === 'universal' ? 0.3 : 0.1), y0 + 8, Wpx * (bb && m.backbone === 'universal' ? 0.4 : 0.8), boardH - 16, 'url(#peg)', { stroke: '#e0a96d' });
-            if (m.wallmount) { BR(Wpx * 0.25, y0 + boardH * 0.3, Wpx * 0.5, boardH * 0.4, '#8e9296'); BR(Wpx * 0.25 - 10, y0 + boardH * 0.3 - 10, Wpx * 0.5 + 20, 8, '#c9ccd0') }
+            if (m.pegboard && m.pegboard !== 'none') BR(Wpx * (bb && m.backbone === 'universal' ? 0.3 : 0.1), y0 + 8, Wpx * (bb && m.backbone === 'universal' ? 0.4 : 0.8), boardH - 16, 'url(#peg)', { stroke: mixHex(pegCol, '#ffffff', 0.25) });
+            if (m.wallmount) { BR(Wpx * 0.25, y0 + boardH * 0.3, Wpx * 0.5, boardH * 0.4, wallCol); BR(Wpx * 0.25 - 10, y0 + boardH * 0.3 - 10, Wpx * 0.5 + 20, 8, wall2Col) }
           }
-          if (bb && m.connectors && i < rowY.length - 1) [0.3, 0.7].forEach(f => BR(Wpx * f - 22, r.y + r.h + gap / 2 - 14, 44, 28, '#e0a96d'));
-          if (bb && m.stationary && i === rowY.length - 1) BR(Wpx / 2 - 100 * px, r.y + r.h / 2 - 15 * px, 200 * px, 30 * px, '#c9ccd0', { rx: 14 })
+          if (bb && m.connectors && i < rowY.length - 1) [0.3, 0.7].forEach(f => BR(Wpx * f - 22, r.y + r.h + gap / 2 - 14, 44, 28, connCol));
+          if (bb && m.stationary && i === rowY.length - 1) BR(Wpx / 2 - 100 * px, r.y + r.h / 2 - 15 * px, 200 * px, 30 * px, stationaryCol, { rx: 14 })
         });
         backMods.forEach((t, i) => b.append(svg('text', { x: 0, y: floorY + bottom - 70 - (backMods.length - 1 - i) * lh, class: 'svgtxt' }, '• ' + t)));
       }
@@ -1348,6 +1598,7 @@
     const examples = (parts, color, n = 5) => { const seen = new Set(); const out = el('span', { class: 'thumbs' }); parts.forEach(p => { if (p.file && !seen.has(p.file) && seen.size < n) { seen.add(p.file); out.append(thumb(p.file, color)) } }); return out };
     const SLOT_NAMES = ['Slot 01 - MAIN', 'Slot 02 - BOX', 'Slot 03 - KNOB', 'Slot 04 - ACCENT', 'Slot 05 - TPU'];
     function renderFilaments() {
+      renderSlotAssignBar();
       const s = state.settings, ps = s.printers.filter(p => p.enabled);
       const ft = $('#filaments tbody'); ft.replaceChildren();
       const usedRoles = bom && bom.parts.length ? new Set(bom.parts.map(p => p.role)) : new Set(ROLES());
@@ -1389,12 +1640,12 @@
     function renderColours() {
       const s = state.settings, parts = bom ? bom.parts : [];
       const rt = $('#roles tbody'); rt.replaceChildren(); ROLES().forEach(r => {
-        if (parts.length && !parts.some(p => p.role === r)) return; const sel = el('select', { onchange: e => { s.roles[r] = +e.target.value; changed(); renderFilaments(); renderColours() } }); s.filaments.forEach((f, i) => sel.append(el('option', { value: i, ...(s.roles[r] === i ? { selected: '' } : {}) }, `${i + 1} · ${f.name}`)));
+        if (parts.length && !parts.some(p => p.role === r)) return; const sel = el('select', { onchange: e => { s.roles[r] = +e.target.value; changed(); renderFilaments(); renderColours(); if (window.updateMini3dColors) window.updateMini3dColors() } }); s.filaments.forEach((f, i) => sel.append(el('option', { value: i, ...(s.roles[r] === i ? { selected: '' } : {}) }, `${i + 1} · ${f.name}`)));
         rt.append(el('tr', {}, el('td', {}, META.roleLabels[r]), el('td', {}, el('span', { class: 'swatch', style: `background:${slotColor(r)}` }), sel), el('td', {}, parts.length ? examples(parts.filter(p => p.role === r), slotColor(r)) : el('span', { class: 'note' }, 'build a stack first'))))
       });
       const kt = $('#kindRoles tbody'); kt.replaceChildren(); META.kinds.forEach(k => {
         const kp = parts.filter(p => p.kind === k); if (parts.length && !kp.length) return;
-        const sel = el('select', { onchange: e => { if (e.target.value) s.kindRoles[k] = e.target.value; else delete s.kindRoles[k]; changed(); renderColours() } }); sel.append(el('option', { value: '' }, 'keep (as tagged by the designer)')); ROLES().forEach(r => sel.append(el('option', { value: r, ...(s.kindRoles[k] === r ? { selected: '' } : {}) }, `${META.roleLabels[r].split(' (')[0]} → ${s.filaments[s.roles[r] ?? 0].name}`)));
+        const sel = el('select', { onchange: e => { if (e.target.value) s.kindRoles[k] = e.target.value; else delete s.kindRoles[k]; changed(); renderColours(); if (window.updateMini3dColors) window.updateMini3dColors() } }); sel.append(el('option', { value: '' }, 'keep (as tagged by the designer)')); ROLES().forEach(r => sel.append(el('option', { value: r, ...(s.kindRoles[k] === r ? { selected: '' } : {}) }, `${META.roleLabels[r].split(' (')[0]} → ${s.filaments[s.roles[r] ?? 0].name}`)));
         const role = s.kindRoles[k] || (kp[0] && kp[0].role) || 'main'; kt.append(el('tr', {}, el('td', {}, k, el('div', { class: 'note' }, `${[...new Set(kp.map(p => p.name))].length} parts · now ${s.filaments[s.roles[role] ?? 0].name}`)), el('td', {}, examples(kp, slotColor(role), 4)), el('td', {}, el('span', { class: 'swatch', style: `background:${slotColor(role)}` }), sel)))
       })
     }
@@ -1423,7 +1674,7 @@
     function changed(rerenderLayers) {
       collectStack(); Object.assign(state.settings, { mode: $('#mode').value, groupBy: $('#groupBy').value, spacing: +$('#spacing').value, edge: +$('#edge').value, wallMm: +$('#wallMm').value, infill: +$('#infill').value, secondsPerGram: +$('#secondsPerGram').value, spoolman: $('#spoolman').value.trim(), estimateFromPreset: $('#estimateFromPreset').checked });
       $('#estimateManual').style.display = state.settings.estimateFromPreset ? 'none' : '';
-      if (rerenderLayers) renderLayers(); drawSchematic(); save(); clearTimeout(timer); timer = setTimeout(compute, 350)
+      if (rerenderLayers) renderLayers(); drawSchematic(); if (window.updateMini3dColors) window.updateMini3dColors(); save(); clearTimeout(timer); timer = setTimeout(compute, 350)
     }
 
     async function api(path, body) { const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); const j = await r.json(); if (j.error) throw new Error(j.error); return j }
@@ -1432,7 +1683,7 @@
       if (!state.stack.layers.length) { bom = null; renderBom(); renderPresetTable(); return }
       $('#status').textContent = 'Computing parts and geometry… (first run reads the STL files; later runs are instant)';
       try { bom = await api('/api/bom', { stack: state.stack, settings: state.settings, overrides: state.overrides }); $('#status').textContent = ''; } catch (e) { $('#status').replaceChildren(el('span', { class: 'bad' }, e.message)); return }
-      renderBom(); renderPresetTable(); renderFilaments(); renderColours(); drawSchematic()
+      renderBom(); renderPresetTable(); renderFilaments(); renderColours(); drawSchematic(); if (window.updateMini3dColors) window.updateMini3dColors()
     }
 
     function renderBom() {
@@ -1681,7 +1932,15 @@
 
       function loadMini3dAssembly() {
         const wrap = $('#miniVisSvgWrap'); if (!wrap) return;
-        const mainC = slotColor('main'), boxC = slotColor('box'), knobC = slotColor('knob'), accC = slotColor('accent');
+        const roleCol = (kind, fallback) => {
+          const s = state.settings;
+          if (kind && s.kindRoles && s.kindRoles[kind]) return slotColor(s.kindRoles[kind]);
+          return slotColor(fallback);
+        };
+        const mainC = slotColor('main'), boxC = roleCol('box', 'box'), knobC = slotColor('knob'), accC = slotColor('accent');
+        const capC = roleCol('lock mechanism', 'accent'), hingeLockC = roleCol('hinges & locks', 'accent'), facadeC = roleCol('facade', 'main'), roofC = roleCol('roof', 'main');
+        const drawerLblC = state.settings.kindRoles && state.settings.kindRoles['lock mechanism'] ? capC : mainC;
+        const modC = roleCol('module', 'main');
 
         wrap.innerHTML = `
  <svg viewBox="0 0 1240 435" style="width:100%;height:auto;display:block;overflow:visible;">
@@ -1721,9 +1980,9 @@
 
   <!-- Grid Roof -->
   <g filter="url(#ds)">
-   <polygon points="165,94 295,94 245,132 115,132" fill="${mainC}" stroke="#1c2026" stroke-width="1.2"/>
-   <polygon points="115,132 245,132 245,140 115,140" fill="${mainC}" fill-opacity="0.76" stroke="#1c2026" stroke-width="1.2"/>
-   <polygon points="245,132 295,94 295,102 245,140" fill="${mainC}" fill-opacity="0.62" stroke="#1c2026" stroke-width="1.2"/>
+   <polygon points="165,94 295,94 245,132 115,132" fill="${roofC}" stroke="#1c2026" stroke-width="1.2"/>
+   <polygon points="115,132 245,132 245,140 115,140" fill="${roofC}" fill-opacity="0.76" stroke="#1c2026" stroke-width="1.2"/>
+   <polygon points="245,132 295,94 295,102 245,140" fill="${roofC}" fill-opacity="0.62" stroke="#1c2026" stroke-width="1.2"/>
    <line x1="158" y1="132" x2="208" y2="94" stroke="#000" stroke-opacity="0.22"/>
    <line x1="201" y1="132" x2="251" y2="94" stroke="#000" stroke-opacity="0.22"/>
    <line x1="140" y1="113" x2="270" y2="113" stroke="#000" stroke-opacity="0.22"/>
@@ -1734,9 +1993,9 @@
 
   <!-- Main Module -->
   <g filter="url(#ds)">
-   <polygon points="165,160 295,160 245,198 115,198" fill="${mainC}" stroke="#1c2026" stroke-width="1.2"/>
-   <polygon points="115,198 245,198 245,254 115,254" fill="${mainC}" fill-opacity="0.74" stroke="#1c2026" stroke-width="1.2"/>
-   <polygon points="245,198 295,160 295,216 245,254" fill="${mainC}" fill-opacity="0.86" stroke="#1c2026" stroke-width="1.2"/>
+   <polygon points="165,160 295,160 245,198 115,198" fill="${modC}" stroke="#1c2026" stroke-width="1.2"/>
+   <polygon points="115,198 245,198 245,254 115,254" fill="${modC}" fill-opacity="0.74" stroke="#1c2026" stroke-width="1.2"/>
+   <polygon points="245,198 295,160 295,216 245,254" fill="${modC}" fill-opacity="0.86" stroke="#1c2026" stroke-width="1.2"/>
    <polygon points="127,208 233,208 233,244 127,244" fill="#14171b" stroke="#0d0f12" stroke-width="1.2"/>
    <line x1="88" y1="226" x2="112" y2="226" stroke="#6c757d" stroke-width="0.9"/>
    <circle cx="112" cy="226" r="2" fill="#e0a96d"/>
@@ -1821,13 +2080,13 @@
 
   <!-- Front Facade + Label + Key Cap + Facade Cap -->
   <g filter="url(#ds)">
-   <rect x="382" y="366" width="128" height="44" rx="5" fill="${mainC}" stroke="#1c2026" stroke-width="1.4"/>
+   <rect x="382" y="366" width="128" height="44" rx="5" fill="${facadeC}" stroke="#1c2026" stroke-width="1.4"/>
    <circle cx="446" cy="388" r="11" fill="#14171b" stroke="#333"/>
-   <rect x="392" y="380" width="26" height="14" rx="2" fill="${mainC}" stroke="#333"/>
+   <rect x="392" y="380" width="26" height="14" rx="2" fill="${drawerLblC}" stroke="#333"/>
    <!-- Label, Key Cap, Facade Cap -->
-   <rect x="342" y="392" width="28" height="10" rx="2" fill="${mainC}" stroke="#333"/>
-   <rect x="520" y="390" width="16" height="10" rx="3" fill="${mainC}" stroke="#333"/>
-   <circle cx="520" cy="372" r="4" fill="${mainC}" stroke="#333"/>
+   <rect x="342" y="392" width="28" height="10" rx="2" fill="${drawerLblC}" stroke="#333"/>
+   <rect x="520" y="390" width="16" height="10" rx="3" fill="${capC}" stroke="#333"/>
+   <circle cx="520" cy="372" r="4" fill="${capC}" stroke="#333"/>
    <line x1="305" y1="397" x2="339" y2="397" stroke="#6c757d" stroke-width="0.9"/>
    <circle cx="339" cy="397" r="2" fill="#e0a96d"/>
    <text x="272" y="400" fill="#b8bec6" font-size="10.5" font-family="system-ui">Label</text>
@@ -1849,9 +2108,9 @@
 
   <!-- Hinges & Rods (Rear) -->
   <g>
-   <rect x="844" y="58" width="18" height="14" rx="3" fill="${knobC}" stroke="#15181c"/>
-   <rect x="912" y="58" width="18" height="14" rx="3" fill="${knobC}" stroke="#15181c"/>
-   <line x1="844" y1="50" x2="930" y2="50" stroke="${accC}" stroke-width="4" stroke-linecap="round"/>
+   <rect x="844" y="58" width="18" height="14" rx="3" fill="${hingeLockC}" stroke="#15181c"/>
+   <rect x="912" y="58" width="18" height="14" rx="3" fill="${hingeLockC}" stroke="#15181c"/>
+   <line x1="844" y1="50" x2="930" y2="50" stroke="${hingeLockC}" stroke-width="4" stroke-linecap="round"/>
    <line x1="936" y1="62" x2="972" y2="62" stroke="#6c757d" stroke-width="0.9"/>
    <circle cx="936" cy="62" r="2" fill="#e0a96d"/>
    <text x="978" y="65" fill="#b8bec6" font-size="10.5" font-family="system-ui">Hinges &amp; Rods</text>
@@ -1859,9 +2118,9 @@
 
   <!-- Hinged Lid / Roof -->
   <g filter="url(#ds)">
-   <polygon points="822,92 962,92 912,130 772,130" fill="${mainC}" stroke="#1c2026" stroke-width="1.2"/>
-   <polygon points="772,130 912,130 912,140 772,140" fill="${mainC}" fill-opacity="0.78" stroke="#1c2026" stroke-width="1.2"/>
-   <polygon points="912,130 962,92 962,102 912,140" fill="${mainC}" fill-opacity="0.64" stroke="#1c2026" stroke-width="1.2"/>
+   <polygon points="822,92 962,92 912,130 772,130" fill="${modC}" stroke="#1c2026" stroke-width="1.2"/>
+   <polygon points="772,130 912,130 912,140 772,140" fill="${modC}" fill-opacity="0.78" stroke="#1c2026" stroke-width="1.2"/>
+   <polygon points="912,130 962,92 962,102 912,140" fill="${modC}" fill-opacity="0.64" stroke="#1c2026" stroke-width="1.2"/>
    <line x1="966" y1="108" x2="996" y2="108" stroke="#6c757d" stroke-width="0.9"/>
    <circle cx="966" cy="108" r="2" fill="#e0a96d"/>
    <text x="1002" y="111" fill="#b8bec6" font-size="10.5" font-family="system-ui">Hinged Lid / Roof</text>
@@ -1880,8 +2139,8 @@
   <!-- Sustainer Module -->
   <g filter="url(#ds)">
    <polygon points="822,202 962,202 912,240 772,240" fill="${boxC}" fill-opacity="0.35" stroke="#1c2026"/>
-   <polygon points="772,240 912,240 912,292 772,292" fill="${mainC}" fill-opacity="0.76" stroke="#1c2026" stroke-width="1.2"/>
-   <polygon points="912,240 962,202 962,254 912,292" fill="${mainC}" fill-opacity="0.88" stroke="#1c2026" stroke-width="1.2"/>
+   <polygon points="772,240 912,240 912,292 772,292" fill="${modC}" fill-opacity="0.76" stroke="#1c2026" stroke-width="1.2"/>
+   <polygon points="912,240 962,202 962,254 912,292" fill="${modC}" fill-opacity="0.88" stroke="#1c2026" stroke-width="1.2"/>
    <line x1="744" y1="262" x2="768" y2="262" stroke="#6c757d" stroke-width="0.9"/>
    <circle cx="768" cy="262" r="2" fill="#e0a96d"/>
    <text x="646" y="265" fill="#b8bec6" font-size="10.5" font-family="system-ui">Sustainer Module</text>
@@ -1889,14 +2148,14 @@
 
   <!-- Sustainer Facade + Dual Locks + Pins + Label -->
   <g filter="url(#ds)">
-   <rect x="762" y="336" width="152" height="52" rx="5" fill="${mainC}" stroke="#1c2026" stroke-width="1.4"/>
+   <rect x="762" y="336" width="152" height="52" rx="5" fill="${facadeC}" stroke="#1c2026" stroke-width="1.4"/>
    <!-- Dual Locks + Lock Pins -->
-   <rect x="778" y="314" width="24" height="14" rx="3" fill="${knobC}" stroke="#15181c"/>
-   <rect x="874" y="314" width="24" height="14" rx="3" fill="${knobC}" stroke="#15181c"/>
+   <rect x="778" y="314" width="24" height="14" rx="3" fill="${hingeLockC}" stroke="#15181c"/>
+   <rect x="874" y="314" width="24" height="14" rx="3" fill="${hingeLockC}" stroke="#15181c"/>
    <rect x="784" y="319" width="12" height="4" rx="1" fill="${accC}"/>
    <rect x="880" y="319" width="12" height="4" rx="1" fill="${accC}"/>
    <!-- Label -->
-   <rect x="822" y="356" width="32" height="12" rx="2" fill="${mainC}" stroke="#333"/>
+   <rect x="822" y="356" width="32" height="12" rx="2" fill="${hingeLockC}" stroke="#333"/>
    <line x1="904" y1="321" x2="938" y2="321" stroke="#6c757d" stroke-width="0.9"/>
    <circle cx="904" cy="321" r="2" fill="#e0a96d"/>
    <text x="944" y="324" fill="#b8bec6" font-size="10.5" font-family="system-ui">Dual Locks + Pins</text>
@@ -1929,7 +2188,11 @@
             await new Promise(r => setTimeout(r, 800)); const st = await (await fetch('/api/export_status')).json(); bar.firstElementChild.style.width = st.percent + '%'; statusEl.textContent = `${st.percent}% · ${st.msg}`;
             if (st.error) throw new Error(st.error); if (!st.running && st.result) {
               renderPlan(st.result.plan, st.result.files);
-              if (META.local) statusEl.textContent = `done in ${st.result.seconds}s · files in output/${st.result.folder.split(/[\\/]/).pop()}`;  /* no local paths on screen */
+              if (META.local) {
+                const openBtn = el('button', { class: 'small', onclick: () => api('/api/open', { path: st.result.folder }) }, 'open folder');
+                const dlZip = el('a', { href: '/api/download', download: st.result.zip, class: 'note', style: 'margin-left:6px;' }, 'download zip');
+                statusEl.replaceChildren(`done in ${st.result.seconds}s · saved to ${st.result.folderDisplay || st.result.folder} `, openBtn, ' ', dlZip);
+              }
               else { const a = el('a', { href: '/api/download', download: st.result.zip }, 'download ' + st.result.zip); statusEl.replaceChildren(`done in ${st.result.seconds}s · `, a); a.click() }  /* on a server the files are only useful downloaded */
               break
             }
@@ -1948,7 +2211,17 @@
       const importLayers = layers => { state.stack.layers = layers.map(l => ({ ...newLayer(), type: l.type, layout: l.layout, height: +l.height, facades: l.facades })); state.overrides = {}; changed(true) };
       $('#importBtn').onclick = () => { try { importLayers(JSON.parse($('#importBox').value).layers) } catch (e) { alert('Could not parse: ' + e.message) } };
       $('#importPdf').onchange = async e => { const f = e.target.files[0]; if (!f) return; $('#importStatus').textContent = 'reading…'; try { const r = await fetch('/api/import_pdf', { method: 'POST', headers: { 'Content-Type': 'application/pdf' }, body: await f.arrayBuffer() }); const j = await r.json(); if (j.error) throw new Error(j.error); importLayers(j.layers); $('#importStatus').replaceChildren(el('span', { class: 'ok' }, `${j.layers.length} layers imported. `), ...(j.warnings || []).map(w => el('div', { class: 'warn' }, '⚠ ' + w))) } catch (err) { $('#importStatus').replaceChildren(el('span', { class: 'bad' }, err.message)) } e.target.value = '' };
-      $('#saveStack').onclick = () => { changed(); const a = el('a', { href: URL.createObjectURL(new Blob([JSON.stringify({ stack: state.stack, overrides: state.overrides }, null, 1)], { type: 'application/json' })), download: (state.stack.name || 'vault-stack') + '.json' }); a.click(); URL.revokeObjectURL(a.href) };
+      $('#saveStack').onclick = async () => {
+        changed();
+        const a = el('a', { href: URL.createObjectURL(new Blob([JSON.stringify({ stack: state.stack, overrides: state.overrides }, null, 1)], { type: 'application/json' })), download: (state.stack.name || 'vault-stack') + '.json' });
+        a.click(); URL.revokeObjectURL(a.href);
+        if (META.local) {
+          try {
+            const r = await api('/api/save_stack', { stack: state.stack, settings: state.settings, overrides: state.overrides });
+            $('#stackFileStatus').replaceChildren(el('span', { class: 'ok' }, `saved to ${r.display}`));
+          } catch { }
+        }
+      };
       $('#loadStack').onchange = async e => {
         const f = e.target.files[0]; if (!f) return; try {
           const j = JSON.parse(await f.text()); if (!j.stack || !Array.isArray(j.stack.layers)) throw new Error('not a stack file (no "stack" with "layers")');

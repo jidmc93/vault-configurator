@@ -42,7 +42,7 @@ def help_pages(archive, out_dir, log=print):
         log("assets: " + STATUS["errors"][-1])
         return
     os.makedirs(out_dir, exist_ok=True)
-    pdfs = {os.path.basename(p)[:2]: p for p in glob.glob(os.path.join(archive, "*.pdf"))}
+    pdfs = {os.path.basename(p)[:2]: p for p in glob.glob(os.path.join(glob.escape(archive), "*.pdf"))}
     if not pdfs:
         STATUS["errors"].append(f"no PDF manuals found in the archive folder ({archive})")
     readers = {}

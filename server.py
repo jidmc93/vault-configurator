@@ -17,6 +17,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # the VAULT archive (01. DRAWERS, 02. SUSTAINERS, 03. MODIFICATIONS, the manuals): next to this folder by
 # default, or wherever VAULT_ARCHIVE points (Docker mounts it at /archive)
 ROOT = os.path.abspath(os.environ.get("VAULT_ARCHIVE") or os.path.dirname(HERE))
+DEFAULT_OUT = os.path.join(HERE, "output")
+OUT_ROOT = os.path.abspath(os.environ.get("VAULT_OUTPUT") or DEFAULT_OUT)
+TEST_OUT_ROOT = os.path.abspath(os.environ.get("VAULT_TEST_OUTPUT") or OUT_ROOT)
 sys.path.insert(0, HERE)
 import assets_bootstrap  # noqa: E402
 import version  # noqa: E402
@@ -200,7 +203,10 @@ def run_export(body, test):
     try:
         bom, s = compute_bom(body)
         name = re.sub(r"[^A-Za-z0-9_-]+", "-", body["stack"].get("name") or "vault-stack").strip("-") or "vault-stack"
-        out = os.path.join(HERE, "output", name)
+        base_root = TEST_OUT_ROOT if test else OUT_ROOT
+        out = os.path.join(base_root, name)
+        os.makedirs(out, exist_ok=True)
+        structured = OUT_ROOT != DEFAULT_OUT
 
         def progress(pct, msg):
             EXPORT.update({"percent": round(pct), "msg": msg})
@@ -210,12 +216,19 @@ def run_export(body, test):
             extra = []
         else:
             pr = plates.plan(bom["parts"], s, stats_fn)
-            files = plates.export(pr, s, out, ROOT, stats_fn, stack_name=name, progress=progress)
+            mf_dir = os.path.join(out, "Bambu_Lab_3MF") if structured else out
+            files = plates.export(pr, s, mf_dir, ROOT, stats_fn, stack_name=name, progress=progress)
             extra = [os.path.join(out, "BOM.md"), os.path.join(out, "stack.json")]
             write_bom_md(extra[0], body["stack"], bom, pr, s)
+            stack_payload = {"stack": body["stack"], "settings": s, "overrides": body.get("overrides") or {}}
             with open(extra[1], "w", encoding="utf-8") as f:
-                json.dump({"stack": body["stack"], "settings": s, "overrides": body.get("overrides") or {}}, f, indent=1)
-        EXPORT.update({"result": {"folder": out, "files": files, "plan": pr, "seconds": round(time.time() - t, 1),
+                json.dump(stack_payload, f, indent=1)
+            if structured:
+                json_idx_dir = os.path.join(OUT_ROOT, "_Saved_JSON_Stacks")
+                os.makedirs(json_idx_dir, exist_ok=True)
+                with open(os.path.join(json_idx_dir, f"{name}.json"), "w", encoding="utf-8") as f:
+                    json.dump(stack_payload, f, indent=1)
+        EXPORT.update({"result": {"folder": out, "folderDisplay": f"{os.path.basename(base_root)}/{name}", "files": files, "plan": pr, "seconds": round(time.time() - t, 1),
                                   "zip": name + ("_TEST" if test else "") + ".zip", "download": [f["file"] for f in files] + extra},
                        "percent": 100, "msg": "done"})
     except Exception as e:
@@ -269,9 +282,9 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_bytes(json.dumps(obj).encode("utf-8"), "application/json; charset=utf-8", code)
 
     def local(self):
-        """Page opened on the Windows machine running the server: Explorer can show the output folder.
-        Anywhere else (Docker, NAS, another PC, macOS/Linux) the files are downloaded instead."""
-        return os.name == "nt" and self.client_address[0] in ("127.0.0.1", "::1")
+        """Page opened on the local Windows/macOS machine running the server: Explorer/Finder can show the output folder.
+        Anywhere else (Docker, NAS, Linux remote) the files are downloaded instead."""
+        return (os.name == "nt" or sys.platform == "darwin") and self.client_address[0] in ("127.0.0.1", "::1")
 
     def send_thumb(self, rel):
         rel = archive_rel(rel)
@@ -357,10 +370,25 @@ class Handler(SimpleHTTPRequestHandler):
                 EXPORT.update({"running": True, "percent": 0, "msg": "planning…", "result": None, "error": None})
                 threading.Thread(target=run_export, args=(body, self.path == "/api/export_test"), daemon=True).start()
                 return self.send_json({"started": True})
+            if self.path == "/api/save_stack":
+                name = re.sub(r"[^A-Za-z0-9_-]+", "-", (body.get("stack") or {}).get("name") or "vault-stack").strip("-") or "vault-stack"
+                structured = OUT_ROOT != DEFAULT_OUT
+                save_dir = os.path.join(OUT_ROOT, "_Saved_JSON_Stacks") if structured else os.path.join(OUT_ROOT, name)
+                os.makedirs(save_dir, exist_ok=True)
+                path = os.path.join(save_dir, f"{name}.json" if structured else "stack.json")
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump({"stack": body.get("stack"), "settings": body.get("settings"), "overrides": body.get("overrides") or {}}, f, indent=1)
+                return self.send_json({"ok": True, "path": path, "display": f"{os.path.basename(save_dir)}/{os.path.basename(path)}"})
             if self.path == "/api/open":
                 if not self.local():
                     return self.send_json({"error": "only from the computer running the tool"}, 403)
-                subprocess.Popen(["explorer", body["path"]])
+                target = body["path"]
+                if not os.path.exists(target):
+                    return self.send_json({"error": f"path not found: {target}"}, 404)
+                if sys.platform == "darwin":
+                    subprocess.Popen(["open", target])
+                else:
+                    subprocess.Popen(["explorer", target])
                 return self.send_json({"ok": True})
             if self.path == "/api/presets_upload":  # {"files": {"BambuStudio/user/…/x.json": text}} from a folder picked in the browser
                 return self.send_json(presets.save_upload(body["files"]))

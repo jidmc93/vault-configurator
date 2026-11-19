@@ -45,7 +45,7 @@ class Index:
     def __init__(self, root):
         self.root = root
         self.files = []  # (norm_path, norm_base, rel)
-        for p in glob.glob(os.path.join(root, "0*", "**", "*.stl"), recursive=True):
+        for p in glob.glob(os.path.join(glob.escape(root), "0*", "**", "*.stl"), recursive=True):
             rel = os.path.relpath(p, root)
             self.files.append((norm(rel), name_key(os.path.basename(rel)[:-4]), rel))
 
