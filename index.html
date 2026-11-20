@@ -729,9 +729,12 @@
           <div id="inventoryNowGrid"></div>
         </section>
         <section id="mini3dSection">
-          <div class="row" style="justify-content:space-between; margin-bottom:8px;">
+          <div class="row" style="justify-content:space-between; margin-bottom:8px; flex-wrap:wrap; gap:8px;">
             <h2 style="margin:0;">Exploded Color Preview · Drawer &amp; Sustainer</h2>
-            <span id="mini3dStatus" class="note">Live filament preview</span>
+            <div class="row" style="gap:8px; margin:0;">
+              <label style="font-size:12px;">Preview <select id="miniVisTarget" style="font-size:12px;"><option value="auto">Auto (matches stack)</option><option value="roles">Role palette only</option></select></label>
+              <span id="mini3dStatus" class="note">Live filament preview</span>
+            </div>
           </div>
           <div id="slotAssignBar"
             style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:8px; margin-bottom:10px;">
@@ -846,8 +849,7 @@
               <tbody></tbody>
             </table>
           </details>
-          <p class="note">Colour slots: pick the colour, then the material (written into the 3MF; the slicer's filament
-            preset is chosen from it). A name is optional. Slots no part of this stack uses are hidden.</p>
+          <p class="note">Colour slots: configure your 5 role slots plus any extra swap colours (colour &amp; material are written into the 3MF and choose the slicer filament preset). Live status shows which roles or layers use each slot.</p>
           <table id="filaments">
             <thead>
               <tr>
@@ -1198,7 +1200,7 @@
         const num = (val, fn, min = 0) => el('input', { type: 'number', value: val, min, onchange: e => { fn(+e.target.value); changed(true) } });
         const cSel = (key, labelTxt) => {
           const val = (l.colors && l.colors[key]) || '';
-          const s = el('select', { onchange: e => { l.colors = l.colors || {}; if (e.target.value) l.colors[key] = e.target.value; else delete l.colors[key]; changed(true) } });
+          const s = el('select', { onchange: e => { l.colors = l.colors || {}; if (e.target.value) l.colors[key] = e.target.value; else delete l.colors[key]; syncColorViews({ layers: true, filaments: true, colours: true, bom: true }); scheduleCompute() } });
           slotOpts().forEach(([v, t]) => s.append(el('option', { value: v, selected: v === val ? '' : null }, t)));
           const dotCol = val ? slotColor(val) : 'transparent';
           return el('label', {}, el('span', { class: 'swatch', style: `background:${dotCol};${val ? '' : 'border-style:dashed;'}` }), labelTxt + ' ', s);
@@ -1270,11 +1272,7 @@
           (!kind || p.kind === kind) &&
           (!nameRe || nameRe.test(p.name || ''))
         );
-        if (match) {
-          const explicitOvr = state.overrides && state.overrides[`${match.group}|${match.name}`]?.role;
-          if (!explicitOvr && layerOverride) return slotColor(layerOverride);
-          return slotColor(match.role);
-        }
+        if (match) return slotColor(match.role);
       }
       if (layerOverride) return slotColor(layerOverride);
       if (kind && s.kindRoles && s.kindRoles[kind]) return slotColor(s.kindRoles[kind]);
@@ -1450,7 +1448,7 @@
         backboneCol = partCol({ groupPrefix: 'Mods · backbone', kind: 'backbone & handles', nameRe: /Backbone/i, fallback: 'knob' }),
         connCol = partCol({ groupPrefix: 'Mods · backbone', kind: 'backbone & handles', nameRe: /Connector/i, fallback: 'knob' }),
         stationaryCol = partCol({ groupPrefix: 'Mods · stationary handle', kind: 'backbone & handles', nameRe: /Stationary Handle/i, fallback: 'knob' }),
-        pegCol = partCol({ groupPrefix: 'Mods · pegboard', kind: 'pegboard', fallback: 'main' }),
+        pegCol = partCol({ groupPrefix: 'Mods · pegboard', kind: 'pegboard', fallback: 'knob' }),
         wallCol = partCol({ groupPrefix: 'Mods · wall mount', kind: 'wall mount', nameRe: /Wall Mount$/i, fallback: 'main' }),
         wall2Col = partCol({ groupPrefix: 'Mods · wall mount', kind: 'wall mount', nameRe: /Second Part/i, fallback: 'main' });
       const defs = svg('defs');
@@ -1653,6 +1651,52 @@
     };
     const slotColor = roleOrSlot => { const s = state.settings; return (s.filaments[slotIdx(roleOrSlot)] || s.filaments[0]).color };
     const examples = (parts, color, n = 5) => { const seen = new Set(); const out = el('span', { class: 'thumbs' }); parts.forEach(p => { if (p.file && !seen.has(p.file) && seen.size < n) { seen.add(p.file); out.append(thumb(p.file, color)) } }); return out };
+    const examplesByPart = (parts, n = 5) => {
+      const bySlot = new Map();
+      parts.forEach(p => {
+        if (!p.file) return;
+        const sl = p.slot ?? slotIdx(p.role);
+        if (!bySlot.has(sl)) bySlot.set(sl, []);
+        bySlot.get(sl).push(p);
+      });
+      const seen = new Set(), out = el('span', { class: 'thumbs' }), queues = [...bySlot.values()];
+      while (out.childNodes.length < n && queues.some(q => q.length)) {
+        for (const q of queues) {
+          while (q.length) {
+            const p = q.shift(), k = p.file + '|' + (p.slot ?? slotIdx(p.role));
+            if (!seen.has(k)) { seen.add(k); out.append(thumb(p.file, slotColor(p.role))); break }
+          }
+          if (out.childNodes.length >= n) break;
+        }
+      }
+      return out;
+    };
+    function resolvePartRole(p) {
+      const s = state.settings;
+      let role = p.baseRole || p.role;
+      const k = p.kind || '', nm = p.name || '';
+      if (s.kindRoles && s.kindRoles[k]) role = s.kindRoles[k];
+      const mg = (p.group || '').match(/^L(\d+)\s*·/);
+      if (mg) {
+        const l = state.stack.layers[+mg[1] - 1];
+        const lc = (l && l.colors) || {};
+        if (['module', 'facade', 'roof'].includes(k) && lc.body) role = lc.body;
+        else if (['box', 'dividers', 'baseplate'].includes(k) && lc.box) role = lc.box;
+        else if (lc.accent && (k === 'hinges & locks' || (k === 'lock mechanism' && nm !== 'Label' && !nm.includes('Key (') && !nm.includes('Hidden Key')) || (k === 'runners' && nm === 'Runner Stopper'))) role = lc.accent;
+        else if (k === 'lock mechanism' && lc.knob && nm.includes('Key') && !nm.includes('Cap')) role = lc.knob;
+      }
+      const ov = state.overrides && state.overrides[`${p.group}|${p.name}`];
+      if (ov && ov.role) role = ov.role;
+      return role;
+    }
+    function syncBomRoles() {
+      if (!bom || !bom.parts) return;
+      bom.parts.forEach(p => {
+        if (!p.baseRole) p.baseRole = p.role;
+        p.role = resolvePartRole(p);
+        p.slot = slotIdx(p.role);
+      });
+    }
     const SLOT_NAMES = ['Slot 01 - MAIN', 'Slot 02 - BOX', 'Slot 03 - KNOB', 'Slot 04 - ACCENT', 'Slot 05 - TPU'];
     const slotTitle = i => SLOT_NAMES[i] || `Slot ${String(i + 1).padStart(2, '0')} · SWAP`;
     function roleOrSlotSelect(value, fn, blankLabel) {
@@ -1666,64 +1710,157 @@
       sel.append(gR, gS);
       return sel;
     }
+    function filamentUsageMeta() {
+      const s = state.settings, parts = (bom && bom.parts) || [];
+      const usedBaseRoles = parts.length ? new Set(parts.map(p => p.baseRole || p.role)) : new Set(ROLES());
+      return s.filaments.map((f, i) => {
+        const activeRoles = ROLES().filter(r => (s.roles[r] ?? 0) === i && usedBaseRoles.has(r));
+        const assignedRoles = ROLES().filter(r => (s.roles[r] ?? 0) === i);
+        const pcs = parts.filter(p => (p.slot ?? slotIdx(p.role)) === i).reduce((sum, p) => sum + (+p.qty || 1), 0);
+        if (activeRoles.length && pcs > 0) return `${activeRoles.map(r => META.roleLabels[r].split(' (')[0]).join(', ')} · ${pcs} pcs`;
+        if (pcs > 0) return `Layer / group swap · ${pcs} pcs`;
+        if (parts.length && assignedRoles.length) return `${assignedRoles.map(r => META.roleLabels[r].split(' (')[0]).join(', ')} · standby (0 pcs)`;
+        if (!parts.length && assignedRoles.length) return assignedRoles.map(r => META.roleLabels[r].split(' (')[0]).join(', ');
+        return 'Extra swap spool · 0 pcs';
+      });
+    }
+    function patchFilamentDomInPlace() {
+      const s = state.settings, notes = filamentUsageMeta();
+      const rows = document.querySelectorAll('#filaments tbody tr[data-slot]');
+      if (rows.length !== s.filaments.length) { renderFilaments(); return }
+      rows.forEach(tr => {
+        const idx = +tr.dataset.slot, f = s.filaments[idx];
+        const n = tr.querySelector('.fil-prints');
+        if (n) n.textContent = notes[idx] || '';
+        if (!f) return;
+        const c = tr.querySelector('input[type="color"]'), m = tr.querySelector('select'), t = tr.querySelector('input[type="text"]');
+        if (c && document.activeElement !== c && c.value !== f.color) c.value = f.color;
+        if (m && document.activeElement !== m && m.value !== f.material) m.value = f.material;
+        if (t && document.activeElement !== t && t.value !== f.name) t.value = f.name;
+      });
+      document.querySelectorAll('#spools tbody tr[data-slot]').forEach(tr => {
+        const idx = +tr.dataset.slot, sw = tr.querySelector('.swatch');
+        if (sw && s.filaments[idx]) sw.style.background = s.filaments[idx].color;
+      });
+      renderFilPresets();
+    }
+    let liveVisualTimer = null;
+    function scheduleLiveVisuals() {
+      renderSlotAssignBar();
+      patchFilamentDomInPlace();
+      if (window.updateMini3dColors) window.updateMini3dColors();
+      if (liveVisualTimer) return;
+      liveVisualTimer = setTimeout(() => {
+        liveVisualTimer = null;
+        renderColours();
+        renderBom();
+        drawSchematic();
+      }, 65);
+    }
+    function syncColorViews(opts = {}) {
+      syncBomRoles();
+      renderSlotAssignBar();
+      if (opts.layers) renderLayers();
+      if (opts.filaments !== false) {
+        if (document.activeElement?.closest('#filaments')) patchFilamentDomInPlace();
+        else renderFilaments();
+      }
+      const skipCol = opts.fromCompute && document.activeElement?.closest('#roles, #kindRoles');
+      if (opts.colours !== false && !skipCol) renderColours();
+      else if (opts.colours !== false) patchColourSwatches();
+      if (opts.bom !== false) renderBom();
+      drawSchematic();
+      if (window.updateMini3dColors) window.updateMini3dColors();
+      save();
+    }
+    function patchColourSwatches() {
+      document.querySelectorAll('#roles tbody tr[data-role]').forEach(tr => {
+        const r = tr.dataset.role, sw = tr.querySelector('.swatch');
+        if (sw) sw.style.background = slotColor(r);
+      });
+    }
+    function scheduleCompute(delay = 250) {
+      clearTimeout(timer);
+      timer = setTimeout(compute, delay);
+    }
+    function renderFilPresets() {
+      const s = state.settings, ps = s.printers.filter(p => p.enabled);
+      const fp = $('#filPresets'); if (!fp) return;
+      fp.querySelector('thead tr').replaceChildren(el('th', {}, '#'), el('th', {}, 'Filament'), ...ps.map(p => el('th', {}, p.name)));
+      const fb = fp.querySelector('tbody'); fb.replaceChildren();
+      s.filaments.forEach((f, i) => {
+        const tr = el('tr', { 'data-slot': String(i) }, el('td', {}, String(i + 1)), el('td', { class: 'fil-name' }, f.name)); ps.forEach(p => {
+          const rows = presetsFor(p, 'filaments'); const base = (f.material || '').toLowerCase().split(/[-_+ ]/)[0];
+          const mat = rows.filter(r => (r.material || '').toLowerCase().includes(base) || r.name.toLowerCase().includes(base)); const auto = bom && bom.filamentPresets && (bom.filamentPresets[p.id] || [])[i];
+          tr.append(el('td', {}, presetSelect(mat.length ? mat : rows, f.preset[p.id] || '', v => { f.preset[p.id] = v }, true, auto ? `(auto: ${auto})` : '(auto: by material)')))
+        }); fb.append(tr)
+      });
+    }
     function renderFilaments() {
       renderSlotAssignBar();
-      const s = state.settings, ps = s.printers.filter(p => p.enabled);
+      const s = state.settings, notes = filamentUsageMeta();
       const ft = $('#filaments tbody'); ft.replaceChildren();
-      const usedRoles = bom && bom.parts.length ? new Set(bom.parts.map(p => p.role)) : new Set(ROLES());
-      const usedSlots = bom && bom.parts.length ? new Set(bom.parts.map(p => p.slot ?? slotIdx(p.role))) : new Set();
       const mats = [...new Set([...(META.materials || []), ...SPOOLS.map(x => x.material).filter(Boolean), ...s.filaments.map(f => f.material).filter(Boolean)])];
       s.filaments.forEach((f, i) => {
-        const roles = ROLES().filter(r => (s.roles[r] ?? 0) === i && usedRoles.has(r));
         const isExtra = i >= 5;
-        if (!roles.length && !usedSlots.has(i) && !isExtra) return;
-        const mat = el('select', { onchange: e => { f.material = e.target.value; changed(); renderFilaments() } }); mats.forEach(m => mat.append(el('option', { value: m, ...(f.material === m ? { selected: '' } : {}) }, m)));
-        const roleNote = roles.length ? roles.map(r => META.roleLabels[r].split(' (')[0]).join(', ') : (usedSlots.has(i) ? 'Layer / group swap color' : 'Extra build spool (unassigned)');
+        const mat = el('select', { onchange: e => { f.material = e.target.value; f.spool = ''; syncColorViews({ layers: true }); scheduleCompute() } });
+        mats.forEach(m => mat.append(el('option', { value: m, ...(f.material === m ? { selected: '' } : {}) }, m)));
+        const colIn = el('input', {
+          type: 'color', value: f.color,
+          oninput: e => { f.color = e.target.value; f.spool = ''; scheduleLiveVisuals() },
+          onchange: e => { f.color = e.target.value; f.spool = ''; syncColorViews({ filaments: false, layers: true }); scheduleCompute() }
+        });
+        const nameIn = el('input', {
+          type: 'text', value: f.name, placeholder: 'e.g. Elegoo rapid PETG', style: 'width:95%',
+          oninput: e => { f.name = e.target.value; f.spool = ''; scheduleLiveVisuals() },
+          onchange: e => { f.name = e.target.value; f.spool = ''; syncColorViews({ filaments: false, layers: true }); scheduleCompute() }
+        });
         const rmBtn = isExtra ? el('button', { class: 'small', style: 'margin-left:6px;', title: 'Remove extra color', onclick: () => removeExtraSpool(i) }, '✕') : '';
-        ft.append(el('tr', {}, el('td', {}, slotTitle(i)), el('td', {}, el('input', { type: 'color', value: f.color, onchange: e => { f.color = e.target.value; f.spool = ''; changed(); renderColours(); loadMini3dAssembly() } })), el('td', {}, mat),
-          el('td', {}, el('input', { type: 'text', value: f.name, placeholder: 'e.g. Elegoo rapid PETG', style: 'width:95%', onchange: e => { f.name = e.target.value; f.spool = ''; changed(); renderColours() } })),
-          el('td', { class: 'note' }, roleNote, rmBtn)))
+        ft.append(el('tr', { 'data-slot': String(i) }, el('td', {}, slotTitle(i)), el('td', {}, colIn), el('td', {}, mat),
+          el('td', {}, nameIn), el('td', { class: 'note' }, el('span', { class: 'fil-prints' }, notes[i]), rmBtn)));
       });
       const sp = $('#spools tbody'); sp.replaceChildren();
-      // Spoolman: first the filament (brand · material), then one of the colours you own of it; identical spools are folded together
       const types = {}; SPOOLS.forEach(x => { const t = `${x.vendor} · ${x.material}`.trim(); const c = (types[t] = types[t] || {}); const k = x.name + '|' + x.color; (c[k] = c[k] || { ...x, n: 0, g: 0 }).n++; c[k].g += x.remaining_g || 0 });
       if (SPOOLS.length) s.filaments.forEach((f, i) => {
-        const isUsed = i >= 5 || usedSlots.has(i) || ROLES().some(r => (s.roles[r] ?? 0) === i && usedRoles.has(r));
-        if (!isUsed) return;
         const cur = SPOOLS.find(x => x.id === f.spool); const curType = f.spoolType || (cur ? `${cur.vendor} · ${cur.material}`.trim() : '');
-        const colour = el('div', { class: 'swatches' });  // real colour chips, not names: a <select> cannot show colour
+        const colour = el('div', { class: 'swatches' });
         const fillColours = t => {
           colour.replaceChildren(); const list = Object.values(types[t] || {}); if (!list.length) { colour.append(el('span', { class: 'note' }, t ? '' : 'pick a filament first')); return }
           list.sort((a, b) => a.name.localeCompare(b.name)).forEach(x => colour.append(el('button', {
             class: 'chipbtn' + (f.spool === x.id ? ' on' : ''), style: `background:${x.color}`, title: `${x.name} ${x.color} · ${x.n} spool${x.n > 1 ? 's' : ''}, ${x.g} g left`,
-            onclick: () => { f.name = `${x.vendor} ${x.name}`.trim(); f.color = x.color; f.material = x.material; f.spool = x.id; changed(); renderSetup(); loadMini3dAssembly() }
+            onclick: () => { f.name = `${x.vendor} ${x.name}`.trim(); f.color = x.color; f.material = x.material; f.spool = x.id; syncColorViews({ filaments: true, colours: true, layers: true, bom: true }); scheduleCompute() }
           })))
         };
         const type = el('select', { onchange: e => { f.spoolType = e.target.value; save(); fillColours(f.spoolType) } }); type.append(el('option', { value: '' }, '(filament: brand · material)')); Object.keys(types).sort().forEach(t => type.append(el('option', { value: t, ...(curType === t ? { selected: '' } : {}) }, `${t} · ${Object.keys(types[t]).length} colours`)));
-        fillColours(curType); sp.append(el('tr', {}, el('td', {}, el('span', { class: 'swatch', style: `background:${f.color}` }), slotTitle(i)), el('td', {}, type), el('td', {}, colour)))
+        fillColours(curType); sp.append(el('tr', { 'data-slot': String(i) }, el('td', {}, el('span', { class: 'swatch', style: `background:${f.color}` }), slotTitle(i)), el('td', {}, type), el('td', {}, colour)))
       });
       else sp.append(el('tr', {}, el('td', { class: 'note' }, 'Enter the server URL and press Load spools; each slot can then take a spool\'s name, colour and material.')));
-      const fp = $('#filPresets'); fp.querySelector('thead tr').replaceChildren(el('th', {}, '#'), el('th', {}, 'Filament'), ...ps.map(p => el('th', {}, p.name))); const fb = fp.querySelector('tbody'); fb.replaceChildren();
-      s.filaments.forEach((f, i) => {
-        const tr = el('tr', {}, el('td', {}, String(i + 1)), el('td', {}, f.name)); ps.forEach(p => {
-          const rows = presetsFor(p, 'filaments'); const base = (f.material || '').toLowerCase().split(/[-_+ ]/)[0];  /* PETG-HF lists the PETG presets */
-          const mat = rows.filter(r => (r.material || '').toLowerCase().includes(base) || r.name.toLowerCase().includes(base)); const auto = bom && bom.filamentPresets && (bom.filamentPresets[p.id] || [])[i];
-          tr.append(el('td', {}, presetSelect(mat.length ? mat : rows, f.preset[p.id] || '', v => { f.preset[p.id] = v }, true, auto ? `(auto: ${auto})` : '(auto: by material)')))
-        }); fb.append(tr)
-      })
+      renderFilPresets();
     }
     function renderColours() {
       const s = state.settings, parts = bom ? bom.parts : [];
       const rt = $('#roles tbody'); rt.replaceChildren(); ROLES().forEach(r => {
-        if (parts.length && !parts.some(p => p.role === r)) return; const sel = el('select', { onchange: e => { s.roles[r] = +e.target.value; changed(); renderFilaments(); renderColours(); if (window.updateMini3dColors) window.updateMini3dColors() } }); s.filaments.forEach((f, i) => sel.append(el('option', { value: i, ...(s.roles[r] === i ? { selected: '' } : {}) }, `${i + 1} · ${f.name}`)));
-        rt.append(el('tr', {}, el('td', {}, META.roleLabels[r]), el('td', {}, el('span', { class: 'swatch', style: `background:${slotColor(r)}` }), sel), el('td', {}, parts.length ? examples(parts.filter(p => p.role === r), slotColor(r)) : el('span', { class: 'note' }, 'build a stack first'))))
+        const activeParts = parts.filter(p => p.role === r);
+        const origParts = parts.filter(p => (p.baseRole || p.role) === r);
+        if (parts.length && !activeParts.length && !origParts.length) return;
+        const sel = el('select', { onchange: e => { s.roles[r] = +e.target.value; syncColorViews({ filaments: true, colours: true, layers: true, bom: true }); scheduleCompute() } });
+        s.filaments.forEach((f, i) => sel.append(el('option', { value: i, ...(s.roles[r] === i ? { selected: '' } : {}) }, `${i + 1} · ${f.name}`)));
+        const exCell = !parts.length
+          ? el('span', { class: 'note' }, 'build a stack first')
+          : activeParts.length
+            ? examples(activeParts, slotColor(r))
+            : el('span', { class: 'note' }, `all ${origParts.length} group(s) overridden by layer / part settings`);
+        rt.append(el('tr', { 'data-role': r }, el('td', {}, META.roleLabels[r]), el('td', {}, el('span', { class: 'swatch', style: `background:${slotColor(r)}` }), sel), el('td', {}, exCell)))
       });
       const kt = $('#kindRoles tbody'); kt.replaceChildren(); META.kinds.forEach(k => {
         const kp = parts.filter(p => p.kind === k); if (parts.length && !kp.length) return;
-        const sel = roleOrSlotSelect(s.kindRoles[k] || '', v => { if (v) s.kindRoles[k] = v; else delete s.kindRoles[k]; changed(); renderColours(); if (window.updateMini3dColors) window.updateMini3dColors() }, 'keep (as tagged by the designer)');
-        const role = s.kindRoles[k] || (kp[0] && kp[0].role) || 'main';
-        const fil = s.filaments[slotIdx(role)] || s.filaments[0];
-        kt.append(el('tr', {}, el('td', {}, k, el('div', { class: 'note' }, `${[...new Set(kp.map(p => p.name))].length} parts · now ${fil.name}`)), el('td', {}, examples(kp, slotColor(role), 4)), el('td', {}, el('span', { class: 'swatch', style: `background:${slotColor(role)}` }), sel)))
+        const sel = roleOrSlotSelect(s.kindRoles[k] || '', v => { if (v) s.kindRoles[k] = v; else delete s.kindRoles[k]; syncColorViews({ filaments: true, colours: true, layers: true, bom: true }); scheduleCompute() }, 'keep (as tagged by the designer)');
+        const uniqueSlots = kp.length ? [...new Set(kp.map(p => p.slot ?? slotIdx(p.role)))] : [slotIdx(s.kindRoles[k] || 'main')];
+        const filSummary = uniqueSlots.length > 1
+          ? `mixed (${uniqueSlots.map(idx => (s.filaments[idx] || s.filaments[0]).name).join(' · ')})`
+          : `now ${(s.filaments[uniqueSlots[0]] || s.filaments[0]).name}`;
+        const swatches = uniqueSlots.slice(0, 4).map(idx => el('span', { class: 'swatch', style: `background:${(s.filaments[idx] || s.filaments[0]).color}` }));
+        kt.append(el('tr', {}, el('td', {}, k, el('div', { class: 'note' }, `${[...new Set(kp.map(p => p.name))].length} parts · ${filSummary}`)), el('td', {}, kp.length ? examplesByPart(kp, 4) : ''), el('td', {}, ...swatches, sel)))
       })
     }
 
@@ -1748,32 +1885,70 @@
       const st = state.stack; $('#name').value = st.name || ''; $('#depth').value = st.depth; $('#roofType').value = st.roof.type || 'none'; $('#topHandle').checked = st.roof.topHandle !== false;
       document.querySelectorAll('[data-mod]').forEach(i => { if (i.type === 'checkbox') i.checked = !!st.mods[i.dataset.mod]; else i.value = st.mods[i.dataset.mod] || 'none' });
     }
+    function renderMiniVisTargets() {
+      const sel = $('#miniVisTarget'); if (!sel) return;
+      const cur = sel.value || 'auto';
+      sel.replaceChildren(
+        el('option', { value: 'auto' }, 'Auto (matches stack)'),
+        el('option', { value: 'roles' }, 'Role palette only'),
+        ...state.stack.layers.map((l, i) => el('option', { value: `layer:${i}` }, `Layer ${i + 1} · ${l.type}`))
+      );
+      sel.value = [...sel.options].some(o => o.value === cur) ? cur : 'auto';
+    }
     function changed(rerenderLayers) {
       collectStack(); Object.assign(state.settings, { mode: $('#mode').value, groupBy: $('#groupBy').value, amsBays: +$('#amsBays').value, batchExport: $('#batchExport').value, spacing: +$('#spacing').value, edge: +$('#edge').value, wallMm: +$('#wallMm').value, infill: +$('#infill').value, secondsPerGram: +$('#secondsPerGram').value, spoolman: $('#spoolman').value.trim(), estimateFromPreset: $('#estimateFromPreset').checked });
       $('#estimateManual').style.display = state.settings.estimateFromPreset ? 'none' : '';
-      if (rerenderLayers) renderLayers(); drawSchematic(); if (window.updateMini3dColors) window.updateMini3dColors(); save(); clearTimeout(timer); timer = setTimeout(compute, 350)
+      renderMiniVisTargets();
+      syncBomRoles();
+      if (rerenderLayers) renderLayers();
+      renderSlotAssignBar();
+      if (!document.activeElement?.closest('#filaments, #filPresets')) renderFilaments();
+      if (!document.activeElement?.closest('#roles, #kindRoles')) renderColours();
+      renderBom();
+      drawSchematic();
+      if (window.updateMini3dColors) window.updateMini3dColors();
+      save();
+      scheduleCompute(300);
     }
 
     async function api(path, body) { const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); const j = await r.json(); if (j.error) throw new Error(j.error); return j }
     const fmtH = sec => { const m = Math.round(sec / 60); return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m` };
     async function compute() {
-      if (!state.stack.layers.length) { bom = null; renderBom(); renderPresetTable(); return }
+      if (!state.stack.layers.length) {
+        bom = null;
+        renderMiniVisTargets();
+        renderBom();
+        renderPresetTable();
+        if (!document.activeElement?.closest('#filaments, #filPresets')) renderFilaments();
+        if (!document.activeElement?.closest('#roles, #kindRoles')) renderColours();
+        if (window.updateMini3dColors) window.updateMini3dColors();
+        return;
+      }
       $('#status').textContent = 'Computing parts and geometry… (first run reads the STL files; later runs are instant)';
       try { bom = await api('/api/bom', { stack: state.stack, settings: state.settings, overrides: state.overrides }); $('#status').textContent = ''; } catch (e) { $('#status').replaceChildren(el('span', { class: 'bad' }, e.message)); return }
-      renderBom(); renderPresetTable(); renderFilaments(); renderColours(); drawSchematic(); if (window.updateMini3dColors) window.updateMini3dColors()
+      renderMiniVisTargets();
+      syncBomRoles();
+      renderBom();
+      if (!document.activeElement?.closest('#presetTable')) renderPresetTable();
+      if (!document.activeElement?.closest('#filaments, #filPresets')) renderFilaments();
+      else patchFilamentDomInPlace();
+      if (!document.activeElement?.closest('#roles, #kindRoles')) renderColours();
+      drawSchematic();
+      if (window.updateMini3dColors) window.updateMini3dColors()
     }
 
     function renderBom() {
       const cards = $('#cards'), pt = $('#parts tbody'), ht = $('#hardware tbody'); cards.replaceChildren(); pt.replaceChildren(); ht.replaceChildren(); $('#warnings').replaceChildren(); $('#warnings2').replaceChildren();
       const s = state.settings;
       if (!bom) { renderStudioDepletion({}, s); return; }
+      syncBomRoles();
       let pieces = 0, grams = 0, sec = 0; const perFil = {}; const files = new Set();
       bom.parts.forEach(p => { const q = +p.qty; pieces += q; grams += (p.grams || 0) * q; sec += (p.seconds || 0) * q; if (p.file) files.add(p.file); const k = p.slot ?? slotIdx(p.role); perFil[k] = (perFil[k] || 0) + (p.grams || 0) * q });
       cards.append(el('div', { class: 'card' }, el('b', {}, String(pieces)), el('span', {}, `printed pieces · ${files.size} files`)), el('div', { class: 'card' }, el('b', {}, `≈${Math.round(grams)} g`), el('span', {}, 'filament, all parts')), el('div', { class: 'card' }, el('b', {}, '≈' + fmtH(sec)), el('span', {}, 'print time (sheet + estimate)')),
         ...Object.entries(perFil).map(([k, g]) => { const f = s.filaments[k] || s.filaments[0]; return el('div', { class: 'card' }, el('b', { style: `color:${f.color}` }, `≈${Math.round(g)} g`), el('span', {}, f.name)) }));
       renderStudioDepletion(perFil, s);
       bom.warnings.forEach(x => { $('#warnings').append(el('div', { class: 'warn' }, '⚠ ' + x)); $('#warnings2').append(el('div', { class: 'warn' }, '⚠ ' + x)) });
-      const roleSel = (value, fn, blank) => roleOrSlotSelect(value, v => { fn(v); changed() }, blank);
+      const roleSel = (value, fn, blank) => roleOrSlotSelect(value, v => { fn(v); syncColorViews({ filaments: true, colours: true, bom: true }); scheduleCompute() }, blank);
       const setRole = (parts, v) => parts.forEach(p => { const k = p.group + '|' + p.name; if (v) state.overrides[k] = { ...(state.overrides[k] || {}), role: v }; else if (state.overrides[k]) { delete state.overrides[k].role } });
       const uniform = parts => { const r = new Set(parts.map(p => p.role)); return r.size === 1 ? [...r][0] : '' };
       const all = roleSel(uniform(bom.parts), v => setRole(bom.parts, v), '(as tagged / mixed)'); all.id = 'allRole'; $('#allRole').replaceWith(all);
@@ -1796,7 +1971,8 @@
       const idx = state.settings.roles[roleName] ?? 0;
       const f = state.settings.filaments[idx]; if (!f) return;
       f.name = `${sp.vendor} ${sp.name}`; f.color = sp.color; f.material = sp.material; f.spool = sp.id;
-      changed(); renderSlotAssignBar(); renderSetup(); renderBom(); drawSchematic(); if (window.updateMini3dColors) window.updateMini3dColors();
+      syncColorViews({ filaments: true, colours: true, layers: true, bom: true });
+      scheduleCompute();
     }
 
     function addExtraSpool(spoolId) {
@@ -1808,7 +1984,8 @@
         const sp = JUANI_INVENTORY.find(x => x.id === spoolId); if (!sp) return;
         s.filaments.push({ name: `${sp.vendor} ${sp.name}`, color: sp.color, material: sp.material, spool: sp.id, preset: {} });
       }
-      changed(true); renderSlotAssignBar(); renderSetup(); renderBom();
+      syncColorViews({ filaments: true, colours: true, layers: true, bom: true });
+      scheduleCompute();
     }
 
     function removeExtraSpool(idx) {
@@ -1842,7 +2019,8 @@
         else if ((s.roles[r] ?? 0) > idx) s.roles[r]--;
       }
       s.filaments.splice(idx, 1);
-      changed(true); renderSlotAssignBar(); renderSetup(); renderBom(); drawSchematic(); if (window.updateMini3dColors) window.updateMini3dColors();
+      syncColorViews({ filaments: true, colours: true, layers: true, bom: true });
+      scheduleCompute();
     }
 
     function stockBarProps(kg) {
@@ -1854,14 +2032,14 @@
     function renderSlotAssignBar() {
       const bar = $('#slotAssignBar'); if (!bar) return; bar.replaceChildren();
       const defs = [
-        ['main', 'Slot 01 - MAIN', 'Modules, facades, roofs, base'],
-        ['box', 'Slot 02 - BOX', 'Inner drawer boxes, dividers, baseplates'],
-        ['knob', 'Slot 03 - KNOB', 'Lock knob, handles, hinges, feet'],
-        ['accent', 'Slot 04 - ACCENT', 'Springs, latches, geared rails, stoppers'],
-        ['tpu', 'Slot 05 - TPU', 'TPU tyres (optional)']
+        ['main', 'MAIN · Modules & Facades', 'Modules, facades, roofs, base', 0],
+        ['box', 'BOX · Inner Boxes & Dividers', 'Inner drawer boxes, dividers, baseplates', 1],
+        ['knob', 'KNOB · Locks, Handles & Pegs', 'Lock knob, handles, hinges, feet', 2],
+        ['accent', 'ACCENT · Latches & Flaps', 'Springs, latches, geared rails, stoppers', 3],
+        ['tpu', 'TPU · Wheel Tyres', 'TPU tyres (External Spool)', 4]
       ];
-      defs.forEach(([role, title, sub]) => {
-        const idx = state.settings.roles[role] ?? 0;
+      defs.forEach(([role, title, sub, defIdx]) => {
+        const idx = state.settings.roles[role] ?? defIdx;
         const cur = state.settings.filaments[idx] || {};
         const sel = el('select', { style: 'width:100%;font-size:12px;margin-top:4px;', onchange: e => { if (e.target.value) assignSpoolToRole(e.target.value, role) } });
         sel.append(el('option', { value: '' }, cur.name ? `Current: ${cur.name}` : 'Pick filament from inventory…'));
@@ -1869,9 +2047,11 @@
           sel.append(el('option', { value: sp.id, ...(cur.spool === sp.id ? { selected: '' } : {}) }, `${sp.vendor} ${sp.material} · ${sp.name} (${sp.start_g / 1000}kg)`));
         });
         bar.append(el('div', { style: 'background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 10px;' },
-          el('div', { style: 'display:flex;align-items:center;gap:6px;' },
-            el('span', { class: 'swatch', style: `background:${cur.color || '#888'}` }),
-            el('strong', { style: 'font-size:12px;' }, title)),
+          el('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:6px;' },
+            el('div', { style: 'display:flex;align-items:center;gap:6px;min-width:0;' },
+              el('span', { class: 'swatch', style: `background:${cur.color || '#888'}` }),
+              el('strong', { style: 'font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;' }, title)),
+            el('span', { class: 'note', style: 'font-size:10px;flex-shrink:0;' }, `Slot #${idx + 1}`)),
           el('div', { class: 'note', style: 'font-size:10px;margin-top:2px;' }, sub),
           sel));
       });
@@ -2092,15 +2272,68 @@
 
       function loadMini3dAssembly() {
         const wrap = $('#miniVisSvgWrap'); if (!wrap) return;
-        const roleCol = (kind, fallback) => {
-          const s = state.settings;
+        const s = state.settings, layers = state.stack.layers || [];
+        const target = $('#miniVisTarget')?.value || 'auto';
+        let dIdx = -1, sIdx = -1;
+        if (target === 'auto') {
+          dIdx = layers.findIndex(l => l.type === 'Drawers');
+          const sustIndices = layers.map((l, i) => [l, i]).filter(([l]) => l.type === 'Sustainers').map(([, i]) => i);
+          const sustWithColors = [...sustIndices].reverse().find(i => Object.values(layers[i].colors || {}).some(Boolean));
+          sIdx = sustWithColors != null ? sustWithColors : (sustIndices.length ? sustIndices[sustIndices.length - 1] : -1);
+        } else if (target.startsWith('layer:')) {
+          const idx = +target.slice(6);
+          if (layers[idx]) {
+            if (layers[idx].type === 'Drawers') dIdx = idx;
+            else sIdx = idx;
+          }
+        }
+        const statusEl = $('#mini3dStatus');
+        if (statusEl) {
+          const tags = [];
+          if (dIdx >= 0) tags.push(`Drawer: Layer ${dIdx + 1}`);
+          if (sIdx >= 0) tags.push(`Sustainer: Layer ${sIdx + 1}`);
+          statusEl.textContent = tags.length ? `Live · ${tags.join(' · ')}` : 'Live · Role palette defaults';
+        }
+        const miniCol = (layerIdx, kind, nameRe, fallback, layerKey, groupOverride) => {
+          const gp = groupOverride || (layerIdx >= 0 ? `L${layerIdx + 1} ·` : '');
+          if (bom && bom.parts && (gp || layerIdx < 0)) {
+            const match = bom.parts.find(p =>
+              (!gp || (p.group || '').startsWith(gp)) &&
+              (!kind || p.kind === kind) &&
+              (!nameRe || nameRe.test(p.name || ''))
+            );
+            if (match && (gp || target !== 'roles')) return slotColor(match.role);
+          }
+          if (layerIdx >= 0 && layerKey && layers[layerIdx]?.colors?.[layerKey]) {
+            return slotColor(layers[layerIdx].colors[layerKey]);
+          }
           if (kind && s.kindRoles && s.kindRoles[kind]) return slotColor(s.kindRoles[kind]);
           return slotColor(fallback);
         };
-        const mainC = slotColor('main'), boxC = roleCol('box', 'box'), knobC = slotColor('knob'), accC = slotColor('accent');
-        const capC = roleCol('lock mechanism', 'accent'), hingeLockC = roleCol('hinges & locks', 'accent'), facadeC = roleCol('facade', 'main'), roofC = roleCol('roof', 'main');
-        const drawerLblC = state.settings.kindRoles && state.settings.kindRoles['lock mechanism'] ? capC : mainC;
-        const modC = roleCol('module', 'main');
+
+        const topHandleC = miniCol(-1, 'backbone & handles', /Top Handle/i, 'knob', null, 'Roof ·');
+        const gridRoofC = miniCol(-1, 'roof', /Roof(?!.*Connector)/i, 'main', null, 'Roof ·');
+        const dModC = miniCol(dIdx, 'module', null, 'main', 'body');
+        const dFacC = miniCol(dIdx, 'facade', null, 'main', 'body');
+        const dBoxC = miniCol(dIdx, 'box', null, 'box', 'box');
+        const dDivC = miniCol(dIdx, (layers[dIdx]?.interior === 'grid' ? 'dividers' : 'baseplate'), null, 'box', 'box');
+        const dRunMainC = miniCol(dIdx, 'runners', /Runner (?:Guide|Slide)/i, 'main', null);
+        const dRunStopC = miniCol(dIdx, 'runners', /Runner Stopper/i, 'accent', 'accent');
+        const dRailC = miniCol(dIdx, 'lock mechanism', /Rails$/i, 'accent', 'accent');
+        const dLatchC = miniCol(dIdx, 'lock mechanism', /Latch/i, 'accent', 'accent');
+        const dSpringC = miniCol(dIdx, 'lock mechanism', /Springs/i, 'accent', 'accent');
+        const dKeyC = miniCol(dIdx, 'lock mechanism', /Key \(|Hidden Key/i, 'knob', 'knob');
+        const dLblC = miniCol(dIdx, 'lock mechanism', /^Label$/i, 'main', null);
+        const dCapC = miniCol(dIdx, 'lock mechanism', /Key Cap|Facade Cap/i, 'accent', 'accent');
+
+        const sHingeC = miniCol(sIdx, 'hinges & locks', /Hinge|Rods/i, 'accent', 'accent');
+        const sRoofC = miniCol(sIdx, 'roof', /Roof/i, 'main', 'body');
+        const sDivC = miniCol(sIdx, 'dividers', null, 'box', 'box');
+        const sModC = miniCol(sIdx, 'module', null, 'main', 'body');
+        const sFacC = miniCol(sIdx, 'facade', null, 'main', 'body');
+        const sLockC = miniCol(sIdx, 'hinges & locks', /LOCK/i, 'accent', 'accent');
+        const sPinC = miniCol(sIdx, 'hinges & locks', /PINS/i, 'accent', 'accent');
+        const sLblC = miniCol(sIdx, 'hinges & locks', /Label for Sustainers/i, 'accent', 'accent');
 
         wrap.innerHTML = `
  <svg viewBox="0 0 1240 435" style="width:100%;height:auto;display:block;overflow:visible;">
@@ -2116,7 +2349,7 @@
   <rect x="0" y="0" width="1240" height="435" rx="8" fill="url(#isoGrid)"/>
 
   <!-- ==================== LEFT: DRAWER ASSEMBLY ==================== -->
-  <text x="18" y="24" fill="#e0a96d" font-size="12" font-weight="700" font-family="system-ui" letter-spacing="1.6">DRAWER ASSEMBLY</text>
+  <text x="18" y="24" fill="#e0a96d" font-size="12" font-weight="700" font-family="system-ui" letter-spacing="1.6">DRAWER ASSEMBLY${dIdx >= 0 ? ` · LAYER ${dIdx + 1}` : ''}</text>
   <line x1="620" y1="16" x2="620" y2="420" stroke="#2c323b" stroke-dasharray="4 4"/>
 
   <!-- Dashed exploded guide lines -->
@@ -2130,9 +2363,9 @@
 
   <!-- Top Handle -->
   <g filter="url(#ds)">
-   <polygon points="162,48 222,48 206,60 146,60" fill="${knobC}" stroke="#15181c" stroke-width="1.2"/>
-   <polygon points="146,60 206,60 206,75 146,75" fill="${knobC}" fill-opacity="0.86" stroke="#15181c" stroke-width="1.2"/>
-   <polygon points="206,60 222,48 222,63 206,75" fill="${knobC}" fill-opacity="0.7" stroke="#15181c" stroke-width="1.2"/>
+   <polygon points="162,48 222,48 206,60 146,60" fill="${topHandleC}" stroke="#15181c" stroke-width="1.2"/>
+   <polygon points="146,60 206,60 206,75 146,75" fill="${topHandleC}" fill-opacity="0.86" stroke="#15181c" stroke-width="1.2"/>
+   <polygon points="206,60 222,48 222,63 206,75" fill="${topHandleC}" fill-opacity="0.7" stroke="#15181c" stroke-width="1.2"/>
    <line x1="226" y1="58" x2="262" y2="58" stroke="#6c757d" stroke-width="0.9"/>
    <circle cx="226" cy="58" r="2" fill="#e0a96d"/>
    <text x="268" y="61" fill="#b8bec6" font-size="10.5" font-family="system-ui">Top Handle</text>
@@ -2140,9 +2373,9 @@
 
   <!-- Grid Roof -->
   <g filter="url(#ds)">
-   <polygon points="165,94 295,94 245,132 115,132" fill="${roofC}" stroke="#1c2026" stroke-width="1.2"/>
-   <polygon points="115,132 245,132 245,140 115,140" fill="${roofC}" fill-opacity="0.76" stroke="#1c2026" stroke-width="1.2"/>
-   <polygon points="245,132 295,94 295,102 245,140" fill="${roofC}" fill-opacity="0.62" stroke="#1c2026" stroke-width="1.2"/>
+   <polygon points="165,94 295,94 245,132 115,132" fill="${gridRoofC}" stroke="#1c2026" stroke-width="1.2"/>
+   <polygon points="115,132 245,132 245,140 115,140" fill="${gridRoofC}" fill-opacity="0.76" stroke="#1c2026" stroke-width="1.2"/>
+   <polygon points="245,132 295,94 295,102 245,140" fill="${gridRoofC}" fill-opacity="0.62" stroke="#1c2026" stroke-width="1.2"/>
    <line x1="158" y1="132" x2="208" y2="94" stroke="#000" stroke-opacity="0.22"/>
    <line x1="201" y1="132" x2="251" y2="94" stroke="#000" stroke-opacity="0.22"/>
    <line x1="140" y1="113" x2="270" y2="113" stroke="#000" stroke-opacity="0.22"/>
@@ -2153,9 +2386,9 @@
 
   <!-- Main Module -->
   <g filter="url(#ds)">
-   <polygon points="165,160 295,160 245,198 115,198" fill="${modC}" stroke="#1c2026" stroke-width="1.2"/>
-   <polygon points="115,198 245,198 245,254 115,254" fill="${modC}" fill-opacity="0.74" stroke="#1c2026" stroke-width="1.2"/>
-   <polygon points="245,198 295,160 295,216 245,254" fill="${modC}" fill-opacity="0.86" stroke="#1c2026" stroke-width="1.2"/>
+   <polygon points="165,160 295,160 245,198 115,198" fill="${dModC}" stroke="#1c2026" stroke-width="1.2"/>
+   <polygon points="115,198 245,198 245,254 115,254" fill="${dModC}" fill-opacity="0.74" stroke="#1c2026" stroke-width="1.2"/>
+   <polygon points="245,198 295,160 295,216 245,254" fill="${dModC}" fill-opacity="0.86" stroke="#1c2026" stroke-width="1.2"/>
    <polygon points="127,208 233,208 233,244 127,244" fill="#14171b" stroke="#0d0f12" stroke-width="1.2"/>
    <line x1="88" y1="226" x2="112" y2="226" stroke="#6c757d" stroke-width="0.9"/>
    <circle cx="112" cy="226" r="2" fill="#e0a96d"/>
@@ -2164,7 +2397,7 @@
 
   <!-- Runner Stopper (Left) -->
   <g>
-   <rect x="92" y="264" width="14" height="9" rx="2" fill="${accC}" stroke="#15181c"/>
+   <rect x="92" y="264" width="14" height="9" rx="2" fill="${dRunStopC}" stroke="#15181c"/>
    <line x1="86" y1="268" x2="18" y2="268" stroke="#6c757d" stroke-width="0.9"/>
    <circle cx="90" cy="268" r="2" fill="#e0a96d"/>
    <text x="18" y="284" fill="#b8bec6" font-size="10.5" font-family="system-ui">Runner Stopper</text>
@@ -2173,13 +2406,13 @@
   <!-- Runner Guides, Slides & Geared Rails -->
   <g>
    <!-- Left set -->
-   <polygon points="122,282 184,316 184,327 122,293" fill="${mainC}" stroke="#1c2026"/>
-   <polygon points="134,299 196,333 196,342 134,308" fill="${knobC}" stroke="#15181c"/>
-   <polygon points="146,316 208,350 208,355 146,321" fill="${accC}" stroke="#15181c"/>
+   <polygon points="122,282 184,316 184,327 122,293" fill="${dRunMainC}" stroke="#1c2026"/>
+   <polygon points="134,299 196,333 196,342 134,308" fill="${dRunMainC}" fill-opacity="0.86" stroke="#15181c"/>
+   <polygon points="146,316 208,350 208,355 146,321" fill="${dRailC}" stroke="#15181c"/>
    <!-- Right set -->
-   <polygon points="348,200 410,234 410,245 348,211" fill="${mainC}" stroke="#1c2026"/>
-   <polygon points="360,217 422,251 422,260 360,226" fill="${knobC}" stroke="#15181c"/>
-   <polygon points="372,234 434,268 434,273 372,239" fill="${accC}" stroke="#15181c"/>
+   <polygon points="348,200 410,234 410,245 348,211" fill="${dRunMainC}" stroke="#1c2026"/>
+   <polygon points="360,217 422,251 422,260 360,226" fill="${dRunMainC}" fill-opacity="0.86" stroke="#15181c"/>
+   <polygon points="372,234 434,268 434,273 372,239" fill="${dRailC}" stroke="#15181c"/>
    <line x1="414" y1="234" x2="452" y2="234" stroke="#6c757d" stroke-width="0.9"/>
    <circle cx="414" cy="234" r="2" fill="#e0a96d"/>
    <text x="458" y="237" fill="#b8bec6" font-size="10.5" font-family="system-ui">Runner Guides</text>
@@ -2193,7 +2426,7 @@
 
   <!-- Latch (Bottom Left) -->
   <g>
-   <path d="M 102,356 C 114,348 126,366 138,356 C 150,346 160,364 172,356" fill="none" stroke="${accC}" stroke-width="5.5" stroke-linecap="round"/>
+   <path d="M 102,356 C 114,348 126,366 138,356 C 150,346 160,364 172,356" fill="none" stroke="${dLatchC}" stroke-width="5.5" stroke-linecap="round"/>
    <line x1="62" y1="358" x2="96" y2="358" stroke="#6c757d" stroke-width="0.9"/>
    <circle cx="96" cy="358" r="2" fill="#e0a96d"/>
    <text x="18" y="361" fill="#b8bec6" font-size="10.5" font-family="system-ui">Latch</text>
@@ -2201,10 +2434,10 @@
 
   <!-- Baseplate + Grid Dividers -->
   <g filter="url(#ds)">
-   <polygon points="304,136 404,136 362,168 262,168" fill="none" stroke="${boxC}" stroke-width="2.4"/>
-   <line x1="295" y1="168" x2="337" y2="136" stroke="${boxC}" stroke-width="1.6"/>
-   <line x1="329" y1="168" x2="371" y2="136" stroke="${boxC}" stroke-width="1.6"/>
-   <line x1="283" y1="152" x2="383" y2="152" stroke="${boxC}" stroke-width="1.6"/>
+   <polygon points="304,136 404,136 362,168 262,168" fill="none" stroke="${dDivC}" stroke-width="2.4"/>
+   <line x1="295" y1="168" x2="337" y2="136" stroke="${dDivC}" stroke-width="1.6"/>
+   <line x1="329" y1="168" x2="371" y2="136" stroke="${dDivC}" stroke-width="1.6"/>
+   <line x1="283" y1="152" x2="383" y2="152" stroke="${dDivC}" stroke-width="1.6"/>
    <line x1="406" y1="146" x2="442" y2="146" stroke="#6c757d" stroke-width="0.9"/>
    <circle cx="406" cy="146" r="2" fill="#e0a96d"/>
    <text x="448" y="149" fill="#b8bec6" font-size="10.5" font-family="system-ui">Baseplate + Dividers</text>
@@ -2212,9 +2445,9 @@
 
   <!-- Inner Drawer Box -->
   <g filter="url(#ds)">
-   <polygon points="306,216 406,216 366,248 266,248" fill="${boxC}" fill-opacity="0.92" stroke="#15181c" stroke-width="1.2"/>
-   <polygon points="266,248 366,248 366,284 266,284" fill="${boxC}" fill-opacity="0.75" stroke="#15181c" stroke-width="1.2"/>
-   <polygon points="366,248 406,216 406,252 366,284" fill="${boxC}" stroke="#15181c" stroke-width="1.2"/>
+   <polygon points="306,216 406,216 366,248 266,248" fill="${dBoxC}" fill-opacity="0.92" stroke="#15181c" stroke-width="1.2"/>
+   <polygon points="266,248 366,248 366,284 266,284" fill="${dBoxC}" fill-opacity="0.75" stroke="#15181c" stroke-width="1.2"/>
+   <polygon points="366,248 406,216 406,252 366,284" fill="${dBoxC}" stroke="#15181c" stroke-width="1.2"/>
    <line x1="222" y1="294" x2="264" y2="278" stroke="#6c757d" stroke-width="0.9"/>
    <circle cx="264" cy="278" r="2" fill="#e0a96d"/>
    <text x="148" y="298" fill="#b8bec6" font-size="10.5" font-family="system-ui">Inner Box</text>
@@ -2222,8 +2455,8 @@
 
   <!-- Springs x2 -->
   <g>
-   <rect x="372" y="298" width="13" height="20" rx="3" fill="${accC}" stroke="#15181c"/>
-   <rect x="400" y="298" width="13" height="20" rx="3" fill="${accC}" stroke="#15181c"/>
+   <rect x="372" y="298" width="13" height="20" rx="3" fill="${dSpringC}" stroke="#15181c"/>
+   <rect x="400" y="298" width="13" height="20" rx="3" fill="${dSpringC}" stroke="#15181c"/>
    <line x1="418" y1="308" x2="452" y2="308" stroke="#6c757d" stroke-width="0.9"/>
    <circle cx="418" cy="308" r="2" fill="#e0a96d"/>
    <text x="458" y="311" fill="#b8bec6" font-size="10.5" font-family="system-ui">Springs (×2)</text>
@@ -2231,8 +2464,8 @@
 
   <!-- Key Lock -->
   <g filter="url(#ds)">
-   <circle cx="408" cy="340" r="13" fill="${knobC}" stroke="#15181c" stroke-width="1.4"/>
-   <rect x="400" y="335" width="16" height="10" rx="3" fill="${knobC}" stroke="#444"/>
+   <circle cx="408" cy="340" r="13" fill="${dKeyC}" stroke="#15181c" stroke-width="1.4"/>
+   <rect x="400" y="335" width="16" height="10" rx="3" fill="${dKeyC}" stroke="#444"/>
    <line x1="425" y1="340" x2="452" y2="340" stroke="#6c757d" stroke-width="0.9"/>
    <circle cx="425" cy="340" r="2" fill="#e0a96d"/>
    <text x="458" y="343" fill="#b8bec6" font-size="10.5" font-family="system-ui">Key Lock</text>
@@ -2240,13 +2473,13 @@
 
   <!-- Front Facade + Label + Key Cap + Facade Cap -->
   <g filter="url(#ds)">
-   <rect x="382" y="366" width="128" height="44" rx="5" fill="${facadeC}" stroke="#1c2026" stroke-width="1.4"/>
+   <rect x="382" y="366" width="128" height="44" rx="5" fill="${dFacC}" stroke="#1c2026" stroke-width="1.4"/>
    <circle cx="446" cy="388" r="11" fill="#14171b" stroke="#333"/>
-   <rect x="392" y="380" width="26" height="14" rx="2" fill="${drawerLblC}" stroke="#333"/>
+   <rect x="392" y="380" width="26" height="14" rx="2" fill="${dLblC}" stroke="#333"/>
    <!-- Label, Key Cap, Facade Cap -->
-   <rect x="342" y="392" width="28" height="10" rx="2" fill="${drawerLblC}" stroke="#333"/>
-   <rect x="520" y="390" width="16" height="10" rx="3" fill="${capC}" stroke="#333"/>
-   <circle cx="520" cy="372" r="4" fill="${capC}" stroke="#333"/>
+   <rect x="342" y="392" width="28" height="10" rx="2" fill="${dLblC}" stroke="#333"/>
+   <rect x="520" y="390" width="16" height="10" rx="3" fill="${dCapC}" stroke="#333"/>
+   <circle cx="520" cy="372" r="4" fill="${dCapC}" stroke="#333"/>
    <line x1="305" y1="397" x2="339" y2="397" stroke="#6c757d" stroke-width="0.9"/>
    <circle cx="339" cy="397" r="2" fill="#e0a96d"/>
    <text x="272" y="400" fill="#b8bec6" font-size="10.5" font-family="system-ui">Label</text>
@@ -2256,7 +2489,7 @@
 
 
   <!-- ==================== RIGHT: SUSTAINER ASSEMBLY ==================== -->
-  <text x="646" y="24" fill="#e0a96d" font-size="12" font-weight="700" font-family="system-ui" letter-spacing="1.6">SUSTAINER ASSEMBLY</text>
+  <text x="646" y="24" fill="#e0a96d" font-size="12" font-weight="700" font-family="system-ui" letter-spacing="1.6">SUSTAINER ASSEMBLY${sIdx >= 0 ? ` · LAYER ${sIdx + 1}` : ''}</text>
 
   <!-- Dashed exploded guide lines -->
   <g stroke="#525a64" stroke-width="1" stroke-dasharray="3 3">
@@ -2268,9 +2501,9 @@
 
   <!-- Hinges & Rods (Rear) -->
   <g>
-   <rect x="844" y="58" width="18" height="14" rx="3" fill="${hingeLockC}" stroke="#15181c"/>
-   <rect x="912" y="58" width="18" height="14" rx="3" fill="${hingeLockC}" stroke="#15181c"/>
-   <line x1="844" y1="50" x2="930" y2="50" stroke="${hingeLockC}" stroke-width="4" stroke-linecap="round"/>
+   <rect x="844" y="58" width="18" height="14" rx="3" fill="${sHingeC}" stroke="#15181c"/>
+   <rect x="912" y="58" width="18" height="14" rx="3" fill="${sHingeC}" stroke="#15181c"/>
+   <line x1="844" y1="50" x2="930" y2="50" stroke="${sHingeC}" stroke-width="4" stroke-linecap="round"/>
    <line x1="936" y1="62" x2="972" y2="62" stroke="#6c757d" stroke-width="0.9"/>
    <circle cx="936" cy="62" r="2" fill="#e0a96d"/>
    <text x="978" y="65" fill="#b8bec6" font-size="10.5" font-family="system-ui">Hinges &amp; Rods</text>
@@ -2278,9 +2511,9 @@
 
   <!-- Hinged Lid / Roof -->
   <g filter="url(#ds)">
-   <polygon points="822,92 962,92 912,130 772,130" fill="${modC}" stroke="#1c2026" stroke-width="1.2"/>
-   <polygon points="772,130 912,130 912,140 772,140" fill="${modC}" fill-opacity="0.78" stroke="#1c2026" stroke-width="1.2"/>
-   <polygon points="912,130 962,92 962,102 912,140" fill="${modC}" fill-opacity="0.64" stroke="#1c2026" stroke-width="1.2"/>
+   <polygon points="822,92 962,92 912,130 772,130" fill="${sRoofC}" stroke="#1c2026" stroke-width="1.2"/>
+   <polygon points="772,130 912,130 912,140 772,140" fill="${sRoofC}" fill-opacity="0.78" stroke="#1c2026" stroke-width="1.2"/>
+   <polygon points="912,130 962,92 962,102 912,140" fill="${sRoofC}" fill-opacity="0.64" stroke="#1c2026" stroke-width="1.2"/>
    <line x1="966" y1="108" x2="996" y2="108" stroke="#6c757d" stroke-width="0.9"/>
    <circle cx="966" cy="108" r="2" fill="#e0a96d"/>
    <text x="1002" y="111" fill="#b8bec6" font-size="10.5" font-family="system-ui">Hinged Lid / Roof</text>
@@ -2288,9 +2521,9 @@
 
   <!-- Internal Baseplate / Dividers -->
   <g>
-   <polygon points="822,156 942,156 897,188 777,188" fill="none" stroke="${boxC}" stroke-width="2.4"/>
-   <line x1="836" y1="188" x2="881" y2="156" stroke="${boxC}" stroke-width="1.8"/>
-   <line x1="802" y1="172" x2="918" y2="172" stroke="${boxC}" stroke-width="1.8"/>
+   <polygon points="822,156 942,156 897,188 777,188" fill="none" stroke="${sDivC}" stroke-width="2.4"/>
+   <line x1="836" y1="188" x2="881" y2="156" stroke="${sDivC}" stroke-width="1.8"/>
+   <line x1="802" y1="172" x2="918" y2="172" stroke="${sDivC}" stroke-width="1.8"/>
    <line x1="946" y1="170" x2="978" y2="170" stroke="#6c757d" stroke-width="0.9"/>
    <circle cx="946" cy="170" r="2" fill="#e0a96d"/>
    <text x="984" y="173" fill="#b8bec6" font-size="10.5" font-family="system-ui">Baseplate / Dividers</text>
@@ -2298,9 +2531,9 @@
 
   <!-- Sustainer Module -->
   <g filter="url(#ds)">
-   <polygon points="822,202 962,202 912,240 772,240" fill="${boxC}" fill-opacity="0.35" stroke="#1c2026"/>
-   <polygon points="772,240 912,240 912,292 772,292" fill="${modC}" fill-opacity="0.76" stroke="#1c2026" stroke-width="1.2"/>
-   <polygon points="912,240 962,202 962,254 912,292" fill="${modC}" fill-opacity="0.88" stroke="#1c2026" stroke-width="1.2"/>
+   <polygon points="822,202 962,202 912,240 772,240" fill="${sDivC}" fill-opacity="0.35" stroke="#1c2026"/>
+   <polygon points="772,240 912,240 912,292 772,292" fill="${sModC}" fill-opacity="0.76" stroke="#1c2026" stroke-width="1.2"/>
+   <polygon points="912,240 962,202 962,254 912,292" fill="${sModC}" fill-opacity="0.88" stroke="#1c2026" stroke-width="1.2"/>
    <line x1="744" y1="262" x2="768" y2="262" stroke="#6c757d" stroke-width="0.9"/>
    <circle cx="768" cy="262" r="2" fill="#e0a96d"/>
    <text x="646" y="265" fill="#b8bec6" font-size="10.5" font-family="system-ui">Sustainer Module</text>
@@ -2308,14 +2541,14 @@
 
   <!-- Sustainer Facade + Dual Locks + Pins + Label -->
   <g filter="url(#ds)">
-   <rect x="762" y="336" width="152" height="52" rx="5" fill="${facadeC}" stroke="#1c2026" stroke-width="1.4"/>
+   <rect x="762" y="336" width="152" height="52" rx="5" fill="${sFacC}" stroke="#1c2026" stroke-width="1.4"/>
    <!-- Dual Locks + Lock Pins -->
-   <rect x="778" y="314" width="24" height="14" rx="3" fill="${hingeLockC}" stroke="#15181c"/>
-   <rect x="874" y="314" width="24" height="14" rx="3" fill="${hingeLockC}" stroke="#15181c"/>
-   <rect x="784" y="319" width="12" height="4" rx="1" fill="${accC}"/>
-   <rect x="880" y="319" width="12" height="4" rx="1" fill="${accC}"/>
+   <rect x="778" y="314" width="24" height="14" rx="3" fill="${sLockC}" stroke="#15181c"/>
+   <rect x="874" y="314" width="24" height="14" rx="3" fill="${sLockC}" stroke="#15181c"/>
+   <rect x="784" y="319" width="12" height="4" rx="1" fill="${sPinC}"/>
+   <rect x="880" y="319" width="12" height="4" rx="1" fill="${sPinC}"/>
    <!-- Label -->
-   <rect x="822" y="356" width="32" height="12" rx="2" fill="${hingeLockC}" stroke="#333"/>
+   <rect x="822" y="356" width="32" height="12" rx="2" fill="${sLblC}" stroke="#333"/>
    <line x1="904" y1="321" x2="938" y2="321" stroke="#6c757d" stroke-width="0.9"/>
    <circle cx="904" cy="321" r="2" fill="#e0a96d"/>
    <text x="944" y="324" fill="#b8bec6" font-size="10.5" font-family="system-ui">Dual Locks + Pins</text>
@@ -2431,6 +2664,7 @@
       $('#helpOn').onchange = e => { state.help = e.target.checked; save() };
       ['#name', '#depth', '#roofType', '#topHandle', '#mode', '#groupBy', '#amsBays', '#batchExport', '#spacing', '#edge', '#wallMm', '#infill', '#secondsPerGram', '#spoolman', '#estimateFromPreset'].forEach(q => $(q).addEventListener('change', () => { changed(); if (q === '#depth') loadMini3dAssembly() }));
       $('#mergeParts').onchange = e => { state.merge = e.target.checked; save(); renderBom() };
+      $('#miniVisTarget')?.addEventListener('change', () => loadMini3dAssembly());
       document.querySelectorAll('[data-mod]').forEach(i => i.addEventListener('change', () => changed()));
 
       (async () => {
@@ -2441,7 +2675,7 @@
         $('#helpOn').checked = state.help !== false; if (state.settings.spoolman) $('#spoolmanBox').open = true;
         if (!META.local) { $('#presetUpload').style.display = ''; presetStatus() }
         if (!SPOOLS.length) SPOOLS = JUANI_INVENTORY;
-        fillStack(); renderInventoryNow(); renderSetup(); renderLayers(); drawSchematic(); showTab(state.tab); compute(); loadMini3dAssembly();
+        fillStack(); renderMiniVisTargets(); renderInventoryNow(); renderSetup(); renderLayers(); drawSchematic(); showTab(state.tab); compute(); loadMini3dAssembly();
         if (state.settings.spoolman) { try { const j = await (await fetch('/api/spoolman?url=' + encodeURIComponent(state.settings.spoolman))).json(); if (j.spools) { SPOOLS = j.spools; $('#spoolmanStatus').textContent = `${SPOOLS.length} spools`; renderSetup() } } catch { } }
         setInterval(async () => { const p = await (await fetch('/api/progress')).json(); $('#meta').textContent = `${META.files} STL files indexed · ${p.total && p.done < p.total ? `preparing parts ${p.done}/${p.total}` : 'all parts ready'}` }, 3000);  /* no local paths on screen: they end up in screenshots */
       })();

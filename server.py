@@ -125,6 +125,7 @@ def compute_bom(body):
     layer_colors = [(l.get("colors") or {}) for l in (body.get("stack") or {}).get("layers") or []]
     enabled = [p for p in s["printers"] if p.get("enabled", True)]
     for line in bom["parts"]:
+        line["baseRole"] = line["role"]
         key = f'{line["group"]}|{line["name"]}'
         k = line.get("kind", "")
         nm = line.get("name", "")
@@ -135,11 +136,11 @@ def compute_bom(body):
             li = int(m_grp.group(1)) - 1
             if 0 <= li < len(layer_colors):
                 lc = layer_colors[li]
-                if k in ("module", "facade") and lc.get("body"):
+                if k in ("module", "facade", "roof") and lc.get("body"):
                     line["role"] = lc["body"]
                 elif k in ("box", "dividers", "baseplate") and lc.get("box"):
                     line["role"] = lc["box"]
-                elif lc.get("accent") and (k == "hinges & locks" or (k == "lock mechanism" and nm != "Label" and "Key (" not in nm and "Hidden Key" not in nm)):
+                elif lc.get("accent") and (k == "hinges & locks" or (k == "lock mechanism" and nm != "Label" and "Key (" not in nm and "Hidden Key" not in nm) or (k == "runners" and nm == "Runner Stopper")):
                     line["role"] = lc["accent"]
                 elif k == "lock mechanism" and lc.get("knob") and ("Key" in nm and "Cap" not in nm):
                     line["role"] = lc["knob"]
