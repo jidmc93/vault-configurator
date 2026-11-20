@@ -19,6 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.environ.get("VAULT_ARCHIVE") or os.path.dirname(HERE))
 DEFAULT_OUT = os.path.join(HERE, "output")
 OUT_ROOT = os.path.abspath(os.environ.get("VAULT_OUTPUT") or DEFAULT_OUT)
+STACKS_ROOT = os.path.abspath(os.environ.get("VAULT_STACKS") or os.path.join(OUT_ROOT, "_Saved_JSON_Stacks"))
 TEST_OUT_ROOT = os.path.abspath(os.environ.get("VAULT_TEST_OUTPUT") or OUT_ROOT)
 sys.path.insert(0, HERE)
 import assets_bootstrap  # noqa: E402
@@ -255,11 +256,12 @@ def run_export(body, test):
             with open(extra[1], "w", encoding="utf-8") as f:
                 json.dump(stack_payload, f, indent=1)
             if structured:
-                json_idx_dir = os.path.join(OUT_ROOT, "_Saved_JSON_Stacks")
-                os.makedirs(json_idx_dir, exist_ok=True)
-                with open(os.path.join(json_idx_dir, f"{name}.json"), "w", encoding="utf-8") as f:
+                os.makedirs(STACKS_ROOT, exist_ok=True)
+                with open(os.path.join(STACKS_ROOT, f"{name}.json"), "w", encoding="utf-8") as f:
                     json.dump(stack_payload, f, indent=1)
-        EXPORT.update({"result": {"folder": out, "folderDisplay": f"{os.path.basename(base_root)}/{name}", "files": files, "plan": pr, "seconds": round(time.time() - t, 1),
+        parent_tag = os.path.basename(os.path.dirname(base_root))
+        disp_root = f"{parent_tag}/{os.path.basename(base_root)}" if parent_tag == "Vault Creator" else os.path.basename(base_root)
+        EXPORT.update({"result": {"folder": out, "folderDisplay": f"{disp_root}/{name}", "files": files, "plan": pr, "seconds": round(time.time() - t, 1),
                                   "zip": name + ("_TEST" if test else "") + ".zip", "download": [f["file"] for f in files] + extra},
                        "percent": 100, "msg": "done"})
     except Exception as e:
@@ -404,12 +406,14 @@ class Handler(SimpleHTTPRequestHandler):
             if self.path == "/api/save_stack":
                 name = re.sub(r"[^A-Za-z0-9_-]+", "-", (body.get("stack") or {}).get("name") or "vault-stack").strip("-") or "vault-stack"
                 structured = OUT_ROOT != DEFAULT_OUT
-                save_dir = os.path.join(OUT_ROOT, "_Saved_JSON_Stacks") if structured else os.path.join(OUT_ROOT, name)
+                save_dir = STACKS_ROOT if structured else os.path.join(OUT_ROOT, name)
                 os.makedirs(save_dir, exist_ok=True)
                 path = os.path.join(save_dir, f"{name}.json" if structured else "stack.json")
                 with open(path, "w", encoding="utf-8") as f:
                     json.dump({"stack": body.get("stack"), "settings": body.get("settings"), "overrides": body.get("overrides") or {}}, f, indent=1)
-                return self.send_json({"ok": True, "path": path, "display": f"{os.path.basename(save_dir)}/{os.path.basename(path)}"})
+                parent_tag = os.path.basename(os.path.dirname(save_dir))
+                disp_dir = f"{parent_tag}/{os.path.basename(save_dir)}" if parent_tag == "Vault Creator" else os.path.basename(save_dir)
+                return self.send_json({"ok": True, "path": path, "display": f"{disp_dir}/{os.path.basename(path)}"})
             if self.path == "/api/open":
                 if not self.local():
                     return self.send_json({"error": "only from the computer running the tool"}, 403)
