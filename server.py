@@ -122,20 +122,38 @@ def compute_bom(body):
     bom = catalog.Bom(INDEX, SITE, fits_whole).build(body["stack"])
     overrides = body.get("overrides") or {}
     kind_roles = s.get("kindRoles") or {}
+    layer_colors = [(l.get("colors") or {}) for l in (body.get("stack") or {}).get("layers") or []]
     enabled = [p for p in s["printers"] if p.get("enabled", True)]
     for line in bom["parts"]:
         key = f'{line["group"]}|{line["name"]}'
-        if kind_roles.get(line.get("kind")):
-            line["role"] = kind_roles[line["kind"]]
+        k = line.get("kind", "")
+        nm = line.get("name", "")
+        if kind_roles.get(k):
+            line["role"] = kind_roles[k]
+        m_grp = re.match(r"^L(\d+)\s*·", line["group"] or "")
+        if m_grp:
+            li = int(m_grp.group(1)) - 1
+            if 0 <= li < len(layer_colors):
+                lc = layer_colors[li]
+                if k in ("module", "facade") and lc.get("body"):
+                    line["role"] = lc["body"]
+                elif k in ("box", "dividers", "baseplate") and lc.get("box"):
+                    line["role"] = lc["box"]
+                elif lc.get("accent") and (k == "hinges & locks" or (k == "lock mechanism" and nm != "Label" and "Key (" not in nm and "Hidden Key" not in nm)):
+                    line["role"] = lc["accent"]
+                elif k == "lock mechanism" and lc.get("knob") and ("Key" in nm and "Cap" not in nm):
+                    line["role"] = lc["knob"]
         if key in overrides:
             o = overrides[key]
             if "qty" in o:
                 line["qty"] = int(o["qty"])
             if "role" in o:
                 line["role"] = o["role"]
+        slot_idx = plates.slot_of(s, line["role"])
+        line["slot"] = slot_idx
         if line["file"]:
             st = stats_fn(line["file"])
-            g, sec = plates.estimate(line, st, s)
+            g, sec = plates.estimate(line, st, s, slot_idx)
             line.update({"size": st["size"], "volume_cm3": st["volume_cm3"], "tris": st["tris"], "grams": round(g, 1), "seconds": round(sec),
                          "fits": {p["id"]: plates.fits(st["size"], p, float(s["edge"])) is not None for p in enabled}})
     bom["estimate"] = est or {"wallMm": s["wallMm"], "infill": s["infill"], "preset": None}
@@ -168,14 +186,26 @@ def write_bom_md(path, stack, bom, plan_result, s):
         g, sec = p.get("grams", 0) * q, p.get("seconds", 0) * q
         tot_g, tot_s, tot_n = tot_g + g, tot_s + sec, tot_n + q
         size = " × ".join(f"{v:.0f}" for v in p.get("size", [])) if p.get("size") else "?"
-        L.append(f"| {p['group']} | {p['name']} | {q} | {s['filaments'][s['roles'].get(p['role'], 0)]['name']} | {g:.0f} | {tot_h(sec)} | {size} | {p.get('note', '')} |")
+        f_name = s["filaments"][plates.slot_of(s, p["role"])]["name"]
+        L.append(f"| {p['group']} | {p['name']} | {q} | {f_name} | {g:.0f} | {tot_h(sec)} | {size} | {p.get('note', '')} |")
     L += ["", f"**Total: {tot_n} pieces · ≈{tot_g:.0f} g · ≈{tot_h(tot_s)}** (sheet values where the designer supplied them, otherwise shell {s['wallMm']} mm + infill {s['infill']})", "",
           "## Hardware", "", "| Item | Qty | Where |", "|---|---|---|"]
     L += [f"| {h['item']} | {h['qty']} | {h['notes']} |" for h in bom["hardware"]]
+    batches = plan_result.get("batches") or []
+    if batches:
+        L += ["", "## Print Batches & Spool Swaps", ""]
+        for b in batches:
+            bays_txt = " · ".join(f"{x['bay']}: {x['name']} ({x['material']})" for x in b.get("bays", []) if x.get("state") != "finished")
+            ext_txt = (" · " + " · ".join(f"External: {x['name']} ({x['material']})" for x in b.get("external", []))) if b.get("external") else ""
+            if b.get("swaps"):
+                sw = "; ".join(f"**Swap {w['bay']}**: {w['fromName']} → {w['toName']}" for w in b["swaps"])
+                L.append(f"- ⟲ {sw}")
+            L.append(f"- **Batch {b['batch']}** ({b['plateCount']} plates · ≈{b['grams']:.0f} g · ≈{tot_h(b['seconds'])}): {bays_txt}{ext_txt}")
     L += ["", "## Plates", ""]
     for n, pl in enumerate(plan_result["plates"]):
         fil = ", ".join(s["filaments"][k]["name"] for k in pl["slots"])
-        L.append(f"### {pl.get('file', '')} · plate {n + 1}: {pl['name']} · {name_of.get(pl['printer'], pl['printer'])} · {fil} · ≈{pl['grams']:.0f} g · ≈{tot_h(pl['seconds'])}" + (" · diagonal placement" if pl.get("diagonal") else ""))
+        b_info = f"batch {pl.get('batch', 1)} · {pl.get('tray', '')} · " if pl.get("tray") else ""
+        L.append(f"### {pl.get('file', '')} · {b_info}plate {n + 1}: {pl['name']} · {name_of.get(pl['printer'], pl['printer'])} · {fil} · ≈{pl['grams']:.0f} g · ≈{tot_h(pl['seconds'])}" + (" · diagonal placement" if pl.get("diagonal") else ""))
         counts = {}
         for it in pl["items"]:
             counts[it["part"]] = counts.get(it["part"], 0) + 1

@@ -6,12 +6,9 @@ import time
 
 import mesh
 
-DEFAULT_PRINTERS = [  # bed sizes taken from the user's own slicer projects (printable_area)
-    # H2C: one nozzle alone reaches 325 x 320 x 320 (left: x 0-325, right: x 25-330); only the union is 330 wide
-    {"id": "h2c", "name": "Bambu Lab H2C", "bed": [325, 320], "z": 320, "maxH": 320, "enabled": True,
-     "slicer": "bambu", "profile": "Bambu Lab H2C", "nozzle": "0.4", "preset": ""},
-    {"id": "kobrax", "name": "Anycubic Kobra X", "bed": [260, 260], "z": 260, "maxH": 120, "enabled": True,
-     "slicer": "anycubic", "profile": "Anycubic Kobra X", "nozzle": "0.4", "preset": ""},
+DEFAULT_PRINTERS = [  # calibrated for Juani's Bambu Lab H2S (340 x 320 x 340 mm, hardened steel nozzle)
+    {"id": "h2s", "name": "Bambu Lab H2S", "bed": [340, 320], "z": 340, "maxH": 340, "enabled": True,
+     "slicer": "bambu", "profile": "Bambu Lab H2S", "nozzle": "0.4", "preset": ""},
 ]
 # "Add printer" list. Bambu beds from Bambu Studio's machine presets, Anycubic from Anycubic Slicer Next's,
 # the rest from the makers' spec sheets; `profile` is the model name the slicer's presets carry.
@@ -36,8 +33,9 @@ for model, y, left, right in (("Bambu Lab H2C", 320, (325, 320), (305, 325, 25))
                         {"name": f"{model} · right nozzle", "profile": model, "bed": [right[0], y], "z": right[1], "slicer": "bambu",
                          "nozzleSide": "right", "origin": [right[2], 0]}]
 PRINTER_CATALOG.sort(key=lambda p: p["name"])
-MATERIALS = ["PLA", "PETG", "PETG-CF", "PETG-GF", "ASA", "ABS", "TPU"]
-DEFAULT_FILAMENTS = [  # one slot per colour role; `preset` = slicer filament preset per printer id
+MATERIALS = ["PLA", "PLA+", "PETG", "PETG-CF", "PETG-GF", "ASA", "ABS", "TPU"]
+MAT_DENSITY = {"PLA": 1.24, "PLA+": 1.24, "PETG": 1.27, "PETG-CF": 1.29, "PETG-GF": 1.32, "ASA": 1.07, "ABS": 1.05, "TPU": 1.21}
+DEFAULT_FILAMENTS = [  # base role slots; extra swap colors append at index >= 5
     {"name": "light grey", "color": "#9da3a8", "material": "PETG", "preset": {}},
     {"name": "dark grey", "color": "#4a4d50", "material": "PETG", "preset": {}},
     {"name": "black", "color": "#222426", "material": "PETG", "preset": {}},
@@ -47,11 +45,27 @@ DEFAULT_FILAMENTS = [  # one slot per colour role; `preset` = slicer filament pr
 DEFAULT_SETTINGS = {
     "estimateFromPreset": True, "spoolman": "",
     "printers": DEFAULT_PRINTERS, "mode": "both", "spacing": 6, "edge": 0, "groupBy": "color",
+    "amsBays": 4, "batchExport": "per_batch",
     "filaments": DEFAULT_FILAMENTS, "roles": {"main": 0, "box": 1, "knob": 2, "accent": 3, "tpu": 4},
-    "kindRoles": {},  # part group -> colour role override (e.g. "facade": "accent")
+    "kindRoles": {},  # part group -> colour role or "slot:N" override
     "wallMm": 0.8, "infill": 0.21, "secondsPerGram": 90, "density": 1.27,  # shell+infill model, fitted to the designer's sheet (±4 %)
     "presets": {},  # printerId -> {"byKind": {kind: preset}, "byPart": {part: preset}}
 }
+
+
+def slot_of(s, role_or_slot):
+    """Resolve either a role name ('accent') or direct slot ref ('slot:5') to a valid filament index."""
+    fils = s.get("filaments") or DEFAULT_FILAMENTS
+    r = str(role_or_slot or "main")
+    if r.startswith("slot:"):
+        try:
+            idx = int(r.split(":", 1)[1])
+            if 0 <= idx < len(fils):
+                return idx
+        except ValueError:
+            pass
+    idx = int((s.get("roles") or {}).get(r, 0))
+    return idx if 0 <= idx < len(fils) else 0
 
 
 def preset_for(s, printer, item):
@@ -94,14 +108,20 @@ def fits(size, printer, edge=0):
     return diagonal_fit(w, d, printer["bed"][0] - 2 * edge, printer["bed"][1] - 2 * edge)
 
 
-def estimate(line, stats, s):
+def estimate(line, stats, s, slot_idx=None):
     """(grams, seconds): site sheet numbers when present, else a shell + infill estimate:
     every surface gets `wallMm` of solid plastic, the rest of the volume `infill` percent."""
     if line.get("site_grams") is not None:
         g, sec = line["site_grams"], line.get("site_seconds") or line["site_grams"] * s["secondsPerGram"]
     else:
+        dens = float(s["density"])
+        if slot_idx is not None:
+            fils = s.get("filaments") or []
+            if 0 <= slot_idx < len(fils):
+                mat = (fils[slot_idx].get("material") or "").upper()
+                dens = MAT_DENSITY.get(mat, dens)
         vol, shell = stats["volume_cm3"], min(stats.get("area_cm2", 0) * float(s["wallMm"]) / 10.0, stats["volume_cm3"])
-        g = s["density"] * (shell * (1 - float(s["infill"])) + vol * float(s["infill"]))
+        g = dens * (shell * (1 - float(s["infill"])) + vol * float(s["infill"]))
         sec = g * s["secondsPerGram"]
     return g, sec
 
@@ -260,6 +280,104 @@ def diagonal_rows(group_items, bed, gap, edge):
     return rows
 
 
+def schedule_batches(plates_list, s):
+    """Group single-filament plates into physical AMS batches based on `amsBays` (default 4).
+    TPU filaments are assigned to `External Spool` so they do not consume an AMS bay."""
+    fils = s.get("filaments") or DEFAULT_FILAMENTS
+    bays_n = int(s.get("amsBays", 4))
+    by_slot = {}
+    for idx, pl in enumerate(plates_list):
+        sl = pl["slots"][0] if pl.get("slots") else 0
+        by_slot.setdefault(sl, []).append(idx)
+    if not plates_list:
+        return []
+
+    is_ext = lambda sl: (fils[sl].get("material") or "").upper().startswith("TPU") if 0 <= sl < len(fils) else False
+    ext_slots = sorted(sl for sl in by_slot if is_ext(sl))
+    ams_slots = sorted(
+        (sl for sl in by_slot if not is_ext(sl)),
+        key=lambda sl: (-len(by_slot[sl]), -sum(plates_list[i]["grams"] for i in by_slot[sl]), sl),
+    )
+
+    eff_bays = len(ams_slots) if (bays_n <= 0 or bays_n >= 16) else bays_n
+    batches = []
+
+    if eff_bays == 1:
+        # External spool / single-filament mode: every color is one sequential batch
+        all_slots = ams_slots + ext_slots
+        prev_slot = None
+        for b_num, sl in enumerate(all_slots, 1):
+            f = fils[sl] if 0 <= sl < len(fils) else {"name": f"Slot {sl+1}", "color": "#808080", "material": "PETG"}
+            p_idxs = by_slot[sl]
+            for i in p_idxs:
+                plates_list[i]["batch"] = b_num
+                plates_list[i]["tray"] = "External Spool"
+            swaps = []
+            if prev_slot is not None:
+                pf = fils[prev_slot]
+                swaps.append({"bay": "External", "fromSlot": prev_slot, "fromName": pf["name"], "fromColor": pf["color"],
+                              "toSlot": sl, "toName": f["name"], "toColor": f["color"]})
+            batches.append({
+                "batch": b_num,
+                "bays": [{"bay": "External", "slot": sl, "name": f["name"], "color": f["color"], "material": f.get("material", ""), "state": "load"}],
+                "external": [],
+                "swaps": swaps,
+                "plateCount": len(p_idxs),
+                "grams": round(sum(plates_list[i]["grams"] for i in p_idxs), 1),
+                "seconds": round(sum(plates_list[i]["seconds"] for i in p_idxs)),
+            })
+            prev_slot = sl
+        return batches
+
+    # Standard multi-bay AMS (e.g., 4 bays: A1..A4)
+    chunks = [ams_slots[i:i + eff_bays] for i in range(0, len(ams_slots), eff_bays)] or [[]]
+    active_bays = [None] * max(1, eff_bays)
+    ext_assigned = False
+    for b_num, chunk in enumerate(chunks, 1):
+        swaps, bay_entries, p_idxs = [], [], []
+        # Replace bays sequentially from left to right ONLY for colors in this batch chunk
+        for bi, sl in enumerate(chunk):
+            prev_sl = active_bays[bi]
+            f = fils[sl] if 0 <= sl < len(fils) else {"name": f"Slot {sl+1}", "color": "#808080", "material": "PETG"}
+            if prev_sl is not None and prev_sl != sl:
+                pf = fils[prev_sl]
+                swaps.append({"bay": f"A{bi + 1}", "fromSlot": prev_sl, "fromName": pf["name"], "fromColor": pf["color"],
+                              "toSlot": sl, "toName": f["name"], "toColor": f["color"]})
+            active_bays[bi] = sl
+            bay_entries.append({"bay": f"A{bi + 1}", "slot": sl, "name": f["name"], "color": f["color"], "material": f.get("material", ""),
+                                "state": "swapped" if prev_sl is not None else "load"})
+            for pi in by_slot[sl]:
+                plates_list[pi]["batch"] = b_num
+                plates_list[pi]["tray"] = f"A{bi + 1}"
+                p_idxs.append(pi)
+        # Keep non-swapped loaded spools visible as idle/finished in Batch >= 2 for clarity
+        for bi in range(len(chunk), len(active_bays)):
+            if active_bays[bi] is not None:
+                kf = fils[active_bays[bi]]
+                bay_entries.append({"bay": f"A{bi + 1}", "slot": active_bays[bi], "name": kf["name"], "color": kf["color"],
+                                    "material": kf.get("material", ""), "state": "finished"})
+        ext_entries = []
+        if ext_slots and not ext_assigned:
+            ext_assigned = True
+            for esl in ext_slots:
+                ef = fils[esl]
+                ext_entries.append({"bay": "External", "slot": esl, "name": ef["name"], "color": ef["color"], "material": ef.get("material", "TPU")})
+                for pi in by_slot[esl]:
+                    plates_list[pi]["batch"] = b_num
+                    plates_list[pi]["tray"] = "External Spool"
+                    p_idxs.append(pi)
+        batches.append({
+            "batch": b_num,
+            "bays": bay_entries,
+            "external": ext_entries,
+            "swaps": swaps,
+            "plateCount": len(p_idxs),
+            "grams": round(sum(plates_list[i]["grams"] for i in p_idxs), 1),
+            "seconds": round(sum(plates_list[i]["seconds"] for i in p_idxs)),
+        })
+    return batches
+
+
 def plan(parts, settings, stats_fn):
     """parts: BOM lines (with qty). Returns plates and per-part fit info.
 
@@ -275,15 +393,16 @@ def plan(parts, settings, stats_fn):
     for line in parts:
         if not line.get("file") or int(line.get("qty", 0)) <= 0:
             continue
+        slot = slot_of(s, line["role"])
         st = stats_fn(line["file"])
-        g, sec = estimate(line, st, s)
+        g, sec = estimate(line, st, s, slot)
         angles = {p["id"]: fits(st["size"], p, edge) for p in printers}
         if all(a is None for a in angles.values()):
             unplaceable.append({"name": line["name"], "size": st["size"], "qty": int(line["qty"]), "group": line["group"]})
             continue
         for _ in range(int(line["qty"])):
             items.append({"part": line["name"], "file": line["file"], "group": line["group"], "role": line["role"], "kind": line.get("kind", ""),
-                          "slot": int(s["roles"].get(line["role"], 0)), "w": st["size"][0], "d": st["size"][1], "h": st["size"][2],
+                          "slot": slot, "w": st["size"][0], "d": st["size"][1], "h": st["size"][2],
                           "grams": g, "seconds": sec, "angles": angles})
     items, dropped = combine_braces(items, printers, edge, stats_fn)
     for b in dropped:
@@ -353,9 +472,11 @@ def plan(parts, settings, stats_fn):
         pl["grams"] = round(sum(i["grams"] for i in pl["items"]), 1)
         pl["seconds"] = round(sum(i["seconds"] for i in pl["items"]))
         pl["height"] = max(i["h"] for i in pl["items"])
+    batches = schedule_batches(plates, s)
+    plates.sort(key=lambda pl: (pl.get("batch", 1), pl.get("tray", ""), pl["printer"], pl["slots"][0] if pl["slots"] else 0, pl["name"]))
     pieces = sum(int(l.get("qty", 0)) for l in parts if l.get("file"))
     placed = sum(len(pl["items"]) for pl in plates)
-    return {"plates": plates, "unplaceable": unplaceable, "load": load, "pieces": pieces, "placed": placed,
+    return {"plates": plates, "batches": batches, "unplaceable": unplaceable, "load": load, "pieces": pieces, "placed": placed,
             "missing": pieces - placed}  # placed + unplaceable quantities must add up to the BOM; anything else is a bug
 
 
@@ -391,21 +512,48 @@ def project_for(s, p):
 
 
 def export(plan_result, settings, out_dir, root, stats_fn, stack_name="vault", suffix="", log=print, progress=lambda pct, msg: None):
-    """One 3MF per printer, holding all of that printer's plates. Each distinct STL is stored once
-    per file; repeats are instances (possibly on different plates). Parts carry the settings of
-    their assigned process preset as per-object overrides (relative to the printer's default preset);
-    the file also carries a full project config (printer, process, filaments with your colours)."""
+    """Export 3MF project files. When spool swaps are scheduled and `batchExport == 'per_batch'`, splits
+    each printer's output into sequential batch 3MFs (`_Batch1_`, `_Batch2_`, …) mapped cleanly 1:1 to AMS trays."""
     import presets as presets_mod
     s = {**DEFAULT_SETTINGS, **settings}
     os.makedirs(out_dir, exist_ok=True)
     written = []
-    total = sum(len({(it["file"], it["role"], preset_for(s, p, it)) for pl in plan_result["plates"] if pl["printer"] == p["id"] for it in pl["items"]}) for p in s["printers"]) + len({pl["printer"] for pl in plan_result["plates"]})
-    done = 0
+    batches = plan_result.get("batches") or []
+    split_batches = (s.get("batchExport", "per_batch") == "per_batch") and len(batches) > 1
+
+    # Build (printer, batch_meta_or_None, subset_of_plates, ordered_global_slots) export tasks
+    jobs = []
     for p in s["printers"]:
-        mine = [pl for pl in plan_result["plates"] if pl["printer"] == p["id"]]
-        if not mine:
+        p_plates = [pl for pl in plan_result["plates"] if pl["printer"] == p["id"]]
+        if not p_plates:
             continue
+        if split_batches:
+            for b in batches:
+                mine = [pl for pl in p_plates if pl.get("batch") == b["batch"]]
+                if not mine:
+                    continue
+                b_slots = [x["slot"] for x in b.get("bays", []) if x["slot"] in {pl["slots"][0] for pl in mine}]
+                for pl in mine:
+                    for sl in pl["slots"]:
+                        if sl not in b_slots:
+                            b_slots.append(sl)
+                jobs.append((p, b, mine, b_slots))
+        else:
+            used_slots = []
+            for pl in p_plates:
+                for sl in pl["slots"]:
+                    if sl not in used_slots:
+                        used_slots.append(sl)
+            all_slots = list(range(len(s["filaments"]))) if len(s["filaments"]) <= 16 else used_slots
+            jobs.append((p, None, p_plates, all_slots))
+
+    total = sum(len({(it["file"], it.get("slot", 0), preset_for(s, p, it)) for pl in mine for it in pl["items"]}) for p, _, mine, _ in jobs) + len(jobs)
+    total = max(1, total)
+    done = 0
+    for p, b_meta, mine, job_slots in jobs:
         t = time.time()
+        slot_to_local = {gs: idx for idx, gs in enumerate(job_slots)}
+        job_s = {**s, "filaments": [s["filaments"][gs] for gs in job_slots]}
         allp = presets_mod.load_all(p["slicer"]) if p.get("slicer") in presets_mod.SLICERS else {}
         objects, index, plates = [], {}, []
         ox, oy = p.get("origin") or (0, 0)  # where this nozzle's reach starts on the plate
@@ -414,23 +562,26 @@ def export(plan_result, settings, out_dir, root, stats_fn, stack_name="vault", s
             items = []
             for it in pl["items"]:
                 preset = preset_for(s, p, it)
-                key = (it["file"], it["role"], preset)
+                g_slot = it.get("slot", slot_of(s, it["role"]))
+                local_idx = slot_to_local.get(g_slot, 0)
+                key = (it["file"], local_idx, preset)
                 if key not in index:
                     progress(100 * done / total, f"{p['name']}: reading {it['part']} ({done + 1}/{total})")
                     index[key] = len(objects)
                     cfg = presets_mod.overrides(p.get("slicer", ""), preset, p.get("preset", ""), allp) if allp else {}
                     objects.append({"name": it["part"] + (f" ({preset})" if preset and preset != p.get("preset") else ""),
                                     "mesh": mesh.load_aligned(root, it["file"], stats_fn(it["file"])),
-                                    "extruder": int(s["roles"].get(it["role"], 0)) + 1, "config": cfg})
+                                    "extruder": local_idx + 1, "config": cfg})
                     done += 1
                 items.append((index[key], it["x"] + ox, it["y"] + oy, it["rot"]))
             plates.append({"name": pl["name"], "items": items})
         pname = re.sub(r"[^A-Za-z0-9]+", "-", p["name"]).strip("-")
-        path = os.path.join(out_dir, f"{stack_name}{suffix}_{pname}.3mf")
-        progress(100 * done / total, f"{p['name']}: writing {os.path.basename(path)} ({len(plates)} plates)")
-        project, fil_names = project_for(s, p)
+        b_tag = f"_Batch{b_meta['batch']}" if b_meta else ""
+        path = os.path.join(out_dir, f"{stack_name}{suffix}{b_tag}_{pname}.3mf")
+        progress(100 * done / total, f"{p['name']}{b_tag}: writing {os.path.basename(path)} ({len(plates)} plates)")
+        project, fil_names = project_for(job_s, p)
         warn = project.pop("_error", None) if project else "no slicer preset chosen for this printer; opened file keeps the slicer's current presets"
-        mesh.write_3mf(path, objects, plates, full_bed, f"{stack_name}{suffix} · {p['name']}", project if project else None)
+        mesh.write_3mf(path, objects, plates, full_bed, f"{stack_name}{suffix}{b_tag} · {p['name']}", project if project else None)
         progress(100 * done / total, f"{p['name']}: checking every piece is on its plate")
         outside = mesh.verify_3mf(path, full_bed, reach=(ox, oy, *p["bed"]))  # read back the way the slicer will
         if outside:
@@ -438,7 +589,7 @@ def export(plan_result, settings, out_dir, root, stats_fn, stack_name="vault", s
         done += 1
         for pl in mine:
             pl["file"] = os.path.basename(path)
-        written.append({"file": path, "printer": p["name"], "plates": len(plates), "items": sum(len(pl["items"]) for pl in plates),
+        written.append({"file": path, "printer": p["name"], "batch": b_meta["batch"] if b_meta else None, "plates": len(plates), "items": sum(len(pl["items"]) for pl in plates),
                         "overrides": sum(1 for o in objects if o["config"]), "filaments": fil_names, "warning": warn, "outside": outside,
                         "seconds": round(time.time() - t, 1)})
         log(f"wrote {path} ({len(plates)} plates, {time.time() - t:.1f}s)")
@@ -467,16 +618,23 @@ def plan_tests(parts, settings, kinds, stats_fn):
     return {"plates": plates, "unplaceable": [], "load": {}}
 
 
-if __name__ == "__main__":  # self-check on synthetic parts
+if __name__ == "__main__":  # self-check on synthetic parts + swap-batch tests
+    TEST_PRINTERS = [
+        {"id": "h2c", "name": "Bambu Lab H2C", "bed": [325, 320], "z": 320, "maxH": 320, "enabled": True, "slicer": "bambu", "profile": "Bambu Lab H2C", "nozzle": "0.4", "preset": ""},
+        {"id": "kobrax", "name": "Anycubic Kobra X", "bed": [260, 260], "z": 260, "maxH": 120, "enabled": True, "slicer": "anycubic", "profile": "Anycubic Kobra X", "nozzle": "0.4", "preset": ""},
+    ]
+    assert DEFAULT_PRINTERS[0]["id"] == "h2s" and fits([330, 105, 272], DEFAULT_PRINTERS[0]) is not None
     stats = {"a": {"size": [100, 50, 30], "volume_cm3": 100, "area_cm2": 400}, "b": {"size": [300, 40, 20], "volume_cm3": 50, "area_cm2": 300}, "c": {"size": [20, 20, 150], "volume_cm3": 1, "area_cm2": 10}}
     g, _ = estimate({"name": "x"}, {"volume_cm3": 262.1, "area_cm2": 1571.6}, DEFAULT_SETTINGS)
     assert abs(g - 202.5) < 12, g  # S3 module body: sheet says 202.5 g
-    a = fits([330, 105, 272], DEFAULT_PRINTERS[0])
-    assert a is not None and 0 < a < 90 and fits([330, 105, 272], DEFAULT_PRINTERS[1]) is None  # L6 2U module: H2C across the diagonal, Kobra too tall
-    rows = diagonal_rows([{"diag": a, "w": 330, "d": 105, "h": 272, "slot": 0, "part": "L"} for _ in range(3)], DEFAULT_PRINTERS[0]["bed"], 6, 0)
+    g_pla, _ = estimate({"name": "x"}, {"volume_cm3": 262.1, "area_cm2": 1571.6}, {**DEFAULT_SETTINGS, "filaments": [{"material": "PLA+"}]}, 0)
+    assert g_pla < g  # PLA+ 1.24 < PETG 1.27
+    a = fits([330, 105, 272], TEST_PRINTERS[0])
+    assert a is not None and 0 < a < 90 and fits([330, 105, 272], TEST_PRINTERS[1]) is None  # L6 2U module: H2C across the diagonal, Kobra too tall
+    rows = diagonal_rows([{"diag": a, "w": 330, "d": 105, "h": 272, "slot": 0, "part": "L"} for _ in range(3)], TEST_PRINTERS[0]["bed"], 6, 0)
     assert [len(r) for r in rows] == [1, 1, 1]  # a 330 mm module across the 325 bed leaves no room for a second one...
     for (gw, gd) in ((270, 27), (27, 270)):  # ...but thin 270 mm runner guides go three per Kobra plate, whichever way the STL lies
-        bars = [expand(r) for r in diagonal_rows([{"diag": 25.0, "w": gw, "d": gd, "h": 10, "slot": 0, "part": "guide", "grams": 1, "seconds": 1} for _ in range(7)], DEFAULT_PRINTERS[1]["bed"], 6, 0)]
+        bars = [expand(r) for r in diagonal_rows([{"diag": 25.0, "w": gw, "d": gd, "h": 10, "slot": 0, "part": "guide", "grams": 1, "seconds": 1} for _ in range(7)], TEST_PRINTERS[1]["bed"], 6, 0)]
         assert [len(r) for r in bars] == [3, 3, 1], [len(r) for r in bars]
         for r in bars:
             for it in r:
@@ -484,43 +642,57 @@ if __name__ == "__main__":  # self-check on synthetic parts
                 for u, v in [(0, 0), (gw, 0), (0, gd), (gw, gd)]:  # the part's own corners through its transform
                     px, py = it["x"] + u * cc - v * ss, it["y"] + u * ss + v * cc
                     assert SAFE_EDGE - 1e-6 <= px <= 260 - SAFE_EDGE + 1e-6 and SAFE_EDGE - 1e-6 <= py <= 260 - SAFE_EDGE + 1e-6, (gw, gd, it, px, py)
-    pk = Shelf(DEFAULT_PRINTERS[0]["bed"], SAFE_EDGE, 6)
-    pk.items, pk.free = expand(rows[0]), corner_rects(rows[0][0], DEFAULT_PRINTERS[0]["bed"], 6, SAFE_EDGE)
+    pk = Shelf(TEST_PRINTERS[0]["bed"], SAFE_EDGE, 6)
+    pk.items, pk.free = expand(rows[0]), corner_rects(rows[0][0], TEST_PRINTERS[0]["bed"], 6, SAFE_EDGE)
     assert len(pk.free) == 2 and pk.place({"w": 40, "d": 40, "h": 10, "part": "small"})  # ...but small parts go into the empty corners
     sm = pk.items[-1]
     assert sm["x"] >= SAFE_EDGE and sm["y"] >= SAFE_EDGE and sm["x"] + 40 <= 325 and sm["y"] + 40 <= 320, sm
     blk, dropped = combine_braces([{"kind": "module", "group": "g", "slot": 0, "part": "M", "file": "m", "w": 165, "d": 100, "h": 150, "grams": 1, "seconds": 1, "angles": {}},
                                    {"kind": "manual supports", "group": "g", "slot": 0, "part": "B", "file": "b", "w": 6, "d": 60, "h": 150, "grams": 1, "seconds": 1, "angles": {}},
                                    {"kind": "manual supports", "group": "g2", "slot": 0, "part": "B2", "file": "b", "w": 6, "d": 60, "h": 150, "grams": 1, "seconds": 1, "angles": {}}],
-                                  DEFAULT_PRINTERS[:1], 0, lambda f: {"topy": 0.02, "topx": 0.5})
+                                  TEST_PRINTERS[:1], 0, lambda f: {"topy": 0.02, "topx": 0.5})
     assert len(blk) == 1 and blk[0]["d"] == 160 and blk[0]["subs"][1][2] == 100  # brace stands behind the module, its low-y edge on the face
     assert [b["part"] for b in dropped] == ["B2"]  # a brace without a module is reported, not packed
     parts_ = expand([{**blk[0], "x": 10, "y": 20, "rot": 90}])
     assert parts_[0]["rot"] == 90 and parts_[1]["rot"] == 90 and round(parts_[1]["x"], 1) == round(10 - 100, 1), parts_
-    nested = expand([r[0] for r in diagonal_rows([{**blk[0], "diag": 30.0}], DEFAULT_PRINTERS[0]["bed"], 6, 0)])
+    nested = expand([r[0] for r in diagonal_rows([{**blk[0], "diag": 30.0}], TEST_PRINTERS[0]["bed"], 6, 0)])
     assert [p["part"] for p in nested] == ["M", "B"] and all("subs" not in p for p in nested), nested  # a block across the diagonal still yields its parts
     parts = [{"name": "A", "file": "a", "qty": 5, "role": "main", "group": "g1"},
              {"name": "B", "file": "b", "qty": 1, "role": "accent", "group": "g1"},
              {"name": "C", "file": "c", "qty": 1, "role": "main", "group": "g1"}]
-    r = plan(parts, {"mode": "kobrax"}, lambda f: stats[f])
+    r = plan(parts, {"printers": TEST_PRINTERS, "mode": "kobrax"}, lambda f: stats[f])
     assert r["unplaceable"] and r["unplaceable"][0]["name"] == "C"          # taller than the Kobra's 120 mm part limit
     assert sum(len(p["items"]) for p in r["plates"]) == 6
     assert any(p.get("diagonal") for p in r["plates"])                      # 300 mm bar goes diagonal on a 260 bed
     assert all(len(p["slots"]) == 1 for p in r["plates"])                   # one filament per plate, always
-    r2 = plan(parts, {"mode": "both"}, lambda f: stats[f])
+    r2 = plan(parts, {"printers": TEST_PRINTERS, "mode": "both"}, lambda f: stats[f])
     assert sum(len(p["items"]) for p in r2["plates"]) == 7                  # C fits the H2C
     assert all(it["printer"] == "h2c" for p in r2["plates"] for it in p["items"] if it["part"] == "C")
     assert all(len(p["slots"]) == 1 for p in r2["plates"])
     parts2 = parts + [{"name": "D", "file": "a", "qty": 2, "role": "accent", "group": "g2"}, {"name": "E", "file": "a", "qty": 1, "role": "main", "group": "g2"}]
-    r3 = plan(parts2, {"mode": "kobrax", "groupBy": "color"}, lambda f: stats[f])
+    r3 = plan(parts2, {"printers": TEST_PRINTERS, "mode": "kobrax", "groupBy": "color"}, lambda f: stats[f])
     acc = [p for p in r3["plates"] if p["slots"] == [DEFAULT_SETTINGS["roles"]["accent"]]]
     assert sum(len(p["items"]) for p in acc) == 3 and len(acc) <= 2, acc   # accent parts of g1+g2 share plates (B is the diagonal bar; D×2 fill its corners or one more plate)
+    # Multi-color (>4 AMS slots) + TPU external spool swap-batch test:
+    fil6 = DEFAULT_FILAMENTS + [{"name": "Dark Green", "color": "#234230", "material": "PETG", "preset": {}}, {"name": "Coffee Brown", "color": "#4F3829", "material": "PLA+", "preset": {}}]
+    p_swap = [
+        {"name": "P0", "file": "a", "qty": 1, "role": "main", "group": "g1"},
+        {"name": "P1", "file": "a", "qty": 1, "role": "box", "group": "g1"},
+        {"name": "P2", "file": "a", "qty": 1, "role": "knob", "group": "g1"},
+        {"name": "P3", "file": "a", "qty": 1, "role": "accent", "group": "g1"},
+        {"name": "P4", "file": "a", "qty": 1, "role": "slot:5", "group": "g2"},
+        {"name": "P5", "file": "a", "qty": 1, "role": "slot:6", "group": "g2"},
+        {"name": "T0", "file": "a", "qty": 1, "role": "tpu", "group": "g3"},
+    ]
+    rb = plan(p_swap, {"filaments": fil6, "amsBays": 4}, lambda f: stats[f])
+    assert len(rb["batches"]) == 2 and len(rb["batches"][1]["swaps"]) == 2, rb["batches"]
+    assert any(pl["tray"] == "External Spool" for pl in rb["plates"])
     for p in r2["plates"]:
         for it in p["items"]:
             assert it["x"] >= 0 and it["y"] >= 0
     # MaxRects: 25 parts of 50×50 on a 260 bed with 6 mm gap -> 4 per row/col = 16 per plate -> 2 plates
     many = [{"name": "Q", "file": "q", "qty": 25, "role": "main", "group": "g"}]
-    r4 = plan(many, {"mode": "kobrax"}, lambda f: {"size": [50, 50, 10], "volume_cm3": 10, "area_cm2": 100})
+    r4 = plan(many, {"printers": TEST_PRINTERS, "mode": "kobrax"}, lambda f: {"size": [50, 50, 10], "volume_cm3": 10, "area_cm2": 100})
     assert len(r4["plates"]) == 2 and len(r4["plates"][0]["items"]) == 16, [len(p["items"]) for p in r4["plates"]]
     for p in r4["plates"]:
         boxes = [(i["x"], i["y"], i["x"] + i["fw"], i["y"] + i["fd"]) for i in p["items"]]
@@ -529,4 +701,4 @@ if __name__ == "__main__":  # self-check on synthetic parts
             for b in boxes:
                 assert a is b or a[2] + 6 <= b[0] + 1e-6 or b[2] + 6 <= a[0] + 1e-6 or a[3] + 6 <= b[1] + 1e-6 or b[3] + 6 <= a[1] + 1e-6
     assert diagonal_fit(300, 40, 260, 260) is not None and diagonal_fit(418.8, 51.5, 330, 320) is None  # XL module: ~333 mm at 45°
-    print("plates.py self-check ok:", len(r["plates"]), "plates kobra;", len(r2["plates"]), "plates both")
+    print("plates.py self-check ok:", len(r["plates"]), "plates kobra;", len(r2["plates"]), "plates both;", len(rb["batches"]), "batches multi-color")

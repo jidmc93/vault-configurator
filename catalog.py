@@ -446,7 +446,7 @@ def role_of(name, kind):
         return TPU
     if kind in ("box", "dividers", "baseplate"):
         return BOX
-    if re.search(r"Key|Handle|Knob|Backbone|Feet|Pegboard", name) and not re.search(r"Key Cap", name) or kind in ("backbone & handles",):
+    if kind in ("backbone & handles", "pegboard") or (re.search(r"Key|Handle|Knob|Backbone|Feet|Pegboard", name) and not re.search(r"Key Cap", name)):
         return DARK
     if kind in ("hinges & locks",) or re.search(r"Latch|Springs|Rails$|Runner Stopper|Facade Cap|Key Cap|Rods|PINS", name):
         return ACCENT
@@ -455,18 +455,17 @@ def role_of(name, kind):
 
 KINDS = [  # (kind, regex on part name) — first match wins; a kind is a print-settings/test group
     ("tyre (TPU)", r"Tyre"),
+    ("backbone & handles", r"Backbone|Handle|Knob|Connector for Modules"),
     ("module", r"Module"),
     ("lock mechanism", r"^Key|Hidden Key|Key Cap|Springs|Latch|Rails$|Facade Cap|^Label$"),
     ("runners", r"Runner|Accessory"),
     ("hinges & locks", r"Hinge|Rods|LOCK|PINS|Label for Sustainers"),
     ("dividers", r"(?i)divider|Edge Piece|pin_"),
     ("baseplate", r"Baseplate"),
-    ("roof", r"Roof|Top Handle|Connector For Split"),
+    ("roof", r"Roof|Connector For Split"),
     ("facade", r"Facade|\dF \(Turn On Supports\)"),
     ("box", r" Box "),
-    ("module", r"Module"),
     ("base & wheels", r"Base|Disk|Cover|Bushing|Jig|Feet"),
-    ("backbone & handles", r"Backbone|Handle|Knob|Connector for Modules"),
     ("pegboard", r"^(S|M|L|XL)[124]F$"),
     ("wall mount", r"Wall Mount"),
     ("manual supports", r"^Manual support"),
