@@ -1405,7 +1405,9 @@
                 out = shadeRgb(bodyRgb, lum, 148);
               }
             } else {
-              const inLabel = px <= 140 && py >= fh - 86 && py <= fh - 16;
+              // Drawer slide-in label tab: left seam px>=14, seams fh-91..fh-37, right semicircle at (107, fh-64, r=26.8)
+              const ldy = py - (fh - 64), lblArcX = 107, lblR = 26.8;
+              const inLabel = px >= 14 && Math.abs(ldy) <= lblR && (px <= lblArcX || ((px - lblArcX) * (px - lblArcX) + ldy * ldy) <= lblR * lblR);
               out = shadeRgb(inLabel ? labelRgb : bodyRgb, lum, 148);
             }
           }
@@ -1495,7 +1497,7 @@
               const tinted = getTintedCropUrl(v.src, v, {
                 type: l.type, unit: p.unit, bodyCol: layerMain, roofCol: lSustRoofCol,
                 latchCol: lLatchCol, pinsCol: lPinsCol,
-                labelCol: l.type === 'Sustainers' ? lSustLabelCol : lDrawerLabelCol,
+                labelCol: l.type === 'Sustainers' ? lSustLabelCol : (l.labels === false ? layerMain : lDrawerLabelCol),
                 keyCol: lKeyCol, keyCapCol: lKeyCapCol, keyMode: l.key || 'key'
               });
               if (tinted) {
