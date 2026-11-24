@@ -585,6 +585,10 @@
             <h2>Stack</h2>
             <div class="row"><label>Name <input id="name" placeholder="my-vault"></label>
               <label data-help="depth">Depth <select id="depth"></select></label>
+              <label data-help="boxVersion">Drawer boxes <select id="boxVersion">
+                  <option value="upd">Updated (Upd · thicker supports)</option>
+                  <option value="original">Original (legacy)</option>
+                </select></label>
               <button id="addLayer" class="primary">+ Add layer on top</button>
               <button id="clear">Start over</button>
               <button id="collapseAllLayers">Collapse all</button>
@@ -603,6 +607,10 @@
                   <option value="heavyweight">Heavyweight roof (L/XL)</option>
                 </select></label>
               <label data-help="topHandle"><input type="checkbox" id="topHandle" checked> Top handle (grid roof)</label>
+              <label data-help="topHandleStyle">Handle height <select id="topHandleStyle">
+                  <option value="standard">Standard (51 mm)</option>
+                  <option value="taller">Taller (61 mm)</option>
+                </select></label>
             </div>
             <h3 data-help="mods">Modifications <span class="note" data-help="backboneRule">(designer's advice: 2U right
                 above the base and right below the roof)</span></h3>
@@ -617,6 +625,10 @@
                   <option value="universal">universal (2 per layer)</option>
                 </select></label>
               <label data-help="pullout"><input type="checkbox" data-mod="pullout"> Pull-out handle</label>
+              <label data-help="pulloutInserts">Pull-out inserts <select data-mod="pulloutInserts">
+                  <option value="with">With heat inserts (S/M/L/XL)</option>
+                  <option value="none">No heat inserts (L/XL)</option>
+                </select></label>
               <label data-help="stationary"><input type="checkbox" data-mod="stationary"> Stationary handle</label>
               <label data-help="connectors"><input type="checkbox" data-mod="connectors"> Module connectors</label>
               <label data-help="pegboard">Pegboard <select data-mod="pegboard">
@@ -1019,8 +1031,10 @@
     const HELP = {
       depth: ['Depth', 'Every module is 42 mm per grid unit deep plus 30 mm: 3 = 156 mm … 7 = 324 mm. All layers of a stack share the depth so they stack.', 'sizes.jpg'],
       type: ['Drawers or sustainers', 'The two kinds of module in the system:', 'two-types.jpg', null, [
-        ['Drawers', "A module body with one or more pull-out boxes behind facades with a lock knob.", ctx => [{ n: '{M} Module {H}F', h: 'drawers', l: 'module body' }, ...(ctx.l && ctx.l.type === 'Drawers' ? [...new Set(ctx.l.facades.flat())] : [ctx.H]).flatMap(u => [{ n: `{F}{D} Box ${u}F`, h: 'drawers boxes', l: `${u}U box` }, { n: [`{F}${u}F (Turn On Supports)`, `{F} Facade ${u}F`], h: 'drawers', l: `${u}U facade` }])]],
-        ['Sustainers', "A box with a hinged lid (roof) and two latches; flat, with dividers, or sealed compartments.", [{ n: ['{F}{D} {H}F Flat Module', '{F}{D} {H}F Module'], h: 'sustainers', l: 'sustainer body' }, { n: ['{F}{D} Roof', '{F}{D} Roof Whole'], h: 'sustainers {F} families', l: 'lid' }, { n: '{F}{H}F Facade', h: 'sustainers', l: 'facade' }]]]],
+        ['Drawers', "A module body with one or more pull-out boxes behind facades with a lock knob.", ctx => [{ n: '{M} Module {H}F', h: 'drawers', l: 'module body' }, ...(ctx.l && ctx.l.type === 'Drawers' ? [...new Set(ctx.l.facades.flat())] : [ctx.H]).flatMap(u => [{ n: [`{F}{D} Box ${u}F Upd`, `{F}{D} Box ${u}F`], h: 'drawers boxes', l: `${u}U box` }, { n: [`{F}${u}F (Turn On Supports)`, `{F} Facade ${u}F`], h: 'drawers', l: `${u}U facade` }])]],
+        ['Sustainers', "A box with a hinged lid (roof) and two latches; flat, with dividers, or sealed compartments.", [{ n: ['{F}{D} {H}F Flat Module', '{F}{D} {H}F Module_Sustainer', '{F}{D} {H}F Module'], h: 'sustainers', l: 'sustainer body' }, { n: ['{F}{D} Roof', '{F}{D} Roof Whole'], h: 'sustainers {F} families', l: 'lid' }, { n: ['{F}{H}F Facade_Sustainer', '{F}{H}F Facade', '{F} Facade {H}F'], h: 'sustainers', l: 'facade' }]]]],
+      boxVersion: ['Drawer box mesh version', 'The Nov 2026 archive added reinforced "* Upd.stl" drawer boxes for S, M and L (thicker support lips, no bottom holes) alongside the legacy files. Enabled by default when present.', null],
+      boltCover: ['Interior bolt cover', 'Adds "Box Coverfor bolts.stl" (1 per drawer box) inside the front box wall to cover the protruding M4 facade bolts.', null],
       width: ['Width family', 'S 165 mm, M 254 mm, L 330 mm, XL 419 mm. L = two S side by side, XL = S + M, so those pairs can share a layer on an L or XL base.', 'stacking.jpg'],
       height: ['Height', '1U = 51.5 mm, 2U = 99.5 mm, 4U = 195.5 mm (no 3U, "everything divides by 2"). XL-width modules (XL and the S+M pair) exist only in 1U.', 'sizes.jpg'],
       interior: ['Drawer interior', 'What goes inside each box:', 'interiors.jpg', null, [
@@ -1046,8 +1060,9 @@
         ['Table roof', "A flat top.", [{ n: '{F}{D} Table Roof', h: 'drawers roofs', l: 'table roof' }]],
         ['Bowl roof', "A shallow tray on top for small items.", [{ n: '{F}{D} Bowl Roof', h: 'drawers roofs', l: 'bowl roof' }]],
         ['Under-table mount roof', "Screws to the underside of a table; the stack slides on from below.", [{ n: '{F}{D} Under Table Mount Roof', h: 'drawers roofs', l: 'under-table roof' }]],
-        ['Heavyweight roof', "Thick roof with two bins and a handle; L and XL only.", [{ n: ['{F}{D} Heawyweight Roof', '{F}{D} Heavyweight Roof Cut'], h: 'roofs', l: 'heavyweight roof' }, [U + 'Heawyweight Roof Handle.stl', 'handle'], [U + 'Heawyweight Roof Insert.stl', 'insert']]]]],
-      topHandle: ['Top handle', 'Carry handle bolted through the grid roof (2 × M6 50 mm).', 'roofs.jpg', [[U + 'Top Handle (Turn On Supports).stl', 'Top Handle']]],
+        ['Heavyweight roof', "Thick roof with two bins and a handle; L and XL only.", [{ n: ['{F}{D} Heawyweight Roof', '{F}{D} Heawyweight Roof (Cut to fit on a plate)', '{F}{D} Heavyweight Roof Cut'], h: 'roofs', l: 'heavyweight roof' }, [U + 'Heawyweight Roof Handle.stl', 'handle'], [U + 'Heawyweight Roof Insert.stl', 'insert']]]]],
+      topHandle: ['Top handle', 'Carry handle bolted through the grid roof (2 × M6 50 mm).', 'roofs.jpg', [[U + 'Top Handle (Turn On Supports).stl', 'Standard (51 mm)'], [U + 'Top Handle Taller (Turn On Supports).stl', 'Taller (61 mm)']]],
+      topHandleStyle: ['Top handle height', 'Standard (51 mm) vs Taller (61 mm, "Top Handle Taller (Turn On Supports).stl") for extra grip clearance on Gridfinity grid roofs.', null],
       mods: ['Modifications', 'Parts that turn the stack into a cart or wall unit: base with axle, wheels, feet, backbone with handles, pegboards, wall mounts.', 'mods-overview.jpg'],
       base: ['Base', 'A thick bottom slab under the lowest module, in your base family and depth. Holds the M16 axle for the wheels and has M8 holes for casters.', 'wheels-feet.jpg', [{ n: ['{F}{D} Base', '{F}{D} Base Whole'], h: 'modifications base', l: 'base' }]],
       wheels: ['Wheels', 'Two Ø160 wheels: printed disc, cover and bushing, TPU tyre, 6205ZZ bearing and a shaft collar on the M16 rod through the base (a jig presses the bushings on).', ['wheels.jpg', 'wheels-feet.jpg'], [[MOD + 'Wheels\\Disk.stl', 'Disk'], [MOD + 'Wheels\\Cover.stl', 'Cover'], [MOD + 'Wheels\\Tyre (TPU).stl', 'Tyre (TPU)'], [MOD + 'Wheels\\Bushing.stl', 'Bushing']]],
@@ -1058,7 +1073,8 @@
         ['none', "Modules just stack; no handle, pegboard or wall mount possible.", []],
         ['wide (family width)', "One board per layer, as wide as the module (S/M/L/XL; 2F boards for 2U, two for 4U).", [{ n: ['{F}2F Backbone', '{F}1F Backbone'], h: 'backbone', l: 'wide backbone' }]],
         ['universal (2 per layer)', "Two narrow boards per layer that fit every width, leaving the middle free for pegboards.", [[MOD + 'Backbone\\Universal 2F Backbone.stl', 'Universal 2F backbone']]]]],
-      pullout: ['Pull-out handle', 'Telescopic trolley handle on two M16 rods sliding in the backbone, locked with knobs.', 'pullout-handle.jpg', [[MOD + 'Pull-out Handle\\L Pull-out Handle.stl', 'L Pull-out Handle'], [MOD + 'Backbone\\Handle Lock Knob Part 1.stl', 'Lock knob']]],
+      pullout: ['Pull-out handle', 'Telescopic trolley handle on two M16 rods sliding in the backbone, locked with knobs. Nov 2026 uses split Part 1 + Part 2 for S/M and With/No Heat Inserts + Front/Top Covers for L/XL.', 'pullout-handle.jpg', [{ n: ['{F} Pull-out Handle (With Heat Inserts)', '{F} Pull-out Handle Part 1', '{F} Pull-out Handle'], h: 'pull-out handle', l: 'pull-out handle' }, [MOD + 'Backbone\\Handle Lock Knob Part 1.stl', 'Lock knob']]],
+      pulloutInserts: ['Pull-out handle heat inserts', 'L and XL pull-out handles are available both "With Heat Inserts" and "No Heat Inserts". S and M split handles always use M6x8x8 heat inserts.', null],
       stationary: ['Stationary handle', 'Fixed grab handle bolted through the backbone (8 × M4 60 mm).', 'stationary-handle.jpg', [[MOD + 'Stationary Handle\\L Stationary Handle.stl', 'L Stationary Handle']]],
       connectors: ['Module connectors', 'Small clips that join neighbouring modules through the backbone holes.', 'connectors.jpg', [[MOD + 'Backbone\\Connector for Modules 1F.stl', 'Connector 1F'], [MOD + 'Backbone\\Connector for Modules 2F.stl', 'Connector 2F']]],
       pegboard: ['Pegboard', 'Attachment rails on the backbone that hold a pegboard panel on the back of the stack. The archive holds only the attachments: the panel itself you buy or print separately.', 'pegboard.jpg', null, [
@@ -1144,7 +1160,7 @@
     const closeViewer = () => { $('#viewer').style.display = 'none'; if (V) V.run = false }; $('#viewerClose').onclick = closeViewer; $('#viewer').addEventListener('click', e => { if (e.target === $('#viewer')) closeViewer() });
     document.addEventListener('keydown', e => { if (e.key === 'Escape') { $('#viewer').style.display = 'none'; if (V) V.run = false; $('#lightbox').style.display = 'none'; pop.style.display = 'none' } });
 
-    function defaultState() { return { tab: 'setup', stack: { name: 'my-vault', depth: 5, layers: [], roof: { type: 'none', topHandle: true }, mods: { backbone: 'none', pegboard: 'none' } }, settings: JSON.parse(JSON.stringify(META.defaults)), overrides: {}, tests: {} } }
+    function defaultState() { return { tab: 'setup', stack: { name: 'my-vault', depth: 5, boxVersion: 'upd', layers: [], roof: { type: 'none', topHandle: true, topHandleStyle: 'standard' }, mods: { backbone: 'none', pegboard: 'none', pulloutInserts: 'with' } }, settings: JSON.parse(JSON.stringify(META.defaults)), overrides: {}, tests: {} } }
     function save() { localStorage.setItem('vault-configurator', JSON.stringify(state)) }
     function load() {
       try {
@@ -1163,7 +1179,7 @@
       } catch { } return defaultState()
     }
     function baseFamily() { const l = state.stack.layers[0]; return l ? FAM[l.layout] : null }
-    function newLayer() { const base = baseFamily(); const layout = base ? META.allowed[base][0] : 'S'; const h = FAM[layout] === 'XL' ? 1 : 2; return { type: 'Drawers', layout, height: h, facades: META.layouts[layout].map(() => [h]), interior: 'none', key: 'key', labels: true, rails: false, manualSupports: false, variant: 'Flat', baseplate: false, gridW: 1, gridD: 1, divW: 1, divD: 2, colors: {} } }
+    function newLayer() { const base = baseFamily(); const layout = base ? META.allowed[base][0] : 'S'; const h = FAM[layout] === 'XL' ? 1 : 2; return { type: 'Drawers', layout, height: h, facades: META.layouts[layout].map(() => [h]), interior: 'none', key: 'key', labels: true, rails: false, manualSupports: false, boltCover: false, variant: 'Flat', baseplate: false, gridW: 1, gridD: 1, divW: 1, divD: 2, colors: {} } }
     function fixLayer(l, i) { l.colors = l.colors || {}; const base = i === 0 ? null : baseFamily(); const allowed = base ? META.allowed[base] : ['S', 'M', 'L', 'XL']; if (!allowed.includes(l.layout)) l.layout = allowed[0]; if (FAM[l.layout] === 'XL') l.height = 1; const fams = META.layouts[l.layout]; const pats = META.patterns[l.height]; l.facades = fams.map((f, c) => { const cur = l.facades && l.facades[c]; return cur && pats.some(p => JSON.stringify(p) === JSON.stringify(cur)) ? cur : pats[0] }) }
 
     function remapOverrides(mapFn) {
@@ -1214,7 +1230,7 @@
           const fams = META.layouts[l.layout]; const r2 = el('div', { class: 'row' }); fams.forEach((f, c) => r2.append(el('label', { 'data-help': 'facades' }, `${fams.length > 1 ? 'Bay ' + (c + 1) + ' (' + f + ') ' : ''}Facades `, sel(META.patterns[l.height].map(p => [JSON.stringify(p), PATTERN_NAME(p)]), JSON.stringify(l.facades[c]), v => l.facades[c] = JSON.parse(v)))));
           const r3 = el('div', { class: 'row' }, el('label', { 'data-help': 'interior' }, 'Interior ', sel([['none', 'empty'], ['baseplate', 'Gridfinity baseplate'], ['baseplate1h', 'baseplate · 1 handle'], ['baseplate2h', 'baseplate · 2 handles'], ['grid', 'grid dividers']], l.interior, v => l.interior = v)),
             el('label', { 'data-help': 'key' }, 'Lock ', sel([['key', 'key'], ['hidden', 'hidden key'], ['none', 'none']], l.key, v => l.key = v)),
-            el('label', { 'data-help': 'labels' }, chk(l.labels, v => l.labels = v), 'labels'), el('label', { 'data-help': 'rails' }, chk(l.rails, v => l.rails = v), 'geared rails'), el('label', { 'data-help': 'manualSupports' }, chk(l.manualSupports, v => l.manualSupports = v), 'manual support wall'));
+            el('label', { 'data-help': 'labels' }, chk(l.labels, v => l.labels = v), 'labels'), el('label', { 'data-help': 'rails' }, chk(l.rails, v => l.rails = v), 'geared rails'), el('label', { 'data-help': 'manualSupports' }, chk(l.manualSupports, v => l.manualSupports = v), 'manual support wall'), el('label', { 'data-help': 'boltCover' }, chk(!!l.boltCover, v => l.boltCover = v), 'bolt cover'));
           const r4 = el('div', { class: 'row' }, cSel('body', 'Body/Facade'), cSel('box', 'Box'), cSel('knob', 'Key'), cSel('accent', 'Accent'));
           body.append(r2, r3, r4);
           if (l.interior === 'grid') body.append(el('div', { class: 'row' }, el('label', {}, 'Width dividers ', num(l.gridW, v => l.gridW = v)), el('label', {}, 'Depth dividers ', num(l.gridD, v => l.gridD = v)), el('label', {}, 'Height ', sel([['', 'full drawer height'], ['20', '20 mm']], l.gridHeight || '', v => l.gridHeight = v || undefined))));
@@ -1430,7 +1446,7 @@
         const colW = cols.map(parts => Math.max(...parts.map(p => p.crop ? p.crop.width : CAL.widths[p.family]))); return { layer: l, cols, colW, h: Math.max(...cols.map(parts => parts.reduce((s, p) => s + (p.crop ? p.crop.height : CAL.vertical[p.unit].height), 0))) }
       });
       const stackPx = rows.reduce((s, r) => s + r.h, 0) + gap * (rows.length - 1);
-      const WHEEL_D = 160, WHEEL_W = 41, WHEEL_OUT = 45, FEET_W = 105, HANDLE_W = 126, HANDLE_H = 37;
+      const WHEEL_D = 160, WHEEL_W = 41, WHEEL_OUT = 45, FEET_W = 105, HANDLE_W = 126, HANDLE_H = roof.topHandleStyle === 'taller' ? 61 : 37;
       const casters = !!(m.casters && baseH); const belowMm = (baseH ? CAL.gapMm + baseH : 0) + feetH + (casters ? 60 : 0); const wheelBelow = wheelR ? Math.max(0, (CAL.gapMm + baseH / 2 + WHEEL_D / 2) - belowMm) : 0;
       const top = (handleH + roofH + (roofH ? CAL.gapMm : 0) + (roof.type === 'grid' && roof.topHandle !== false ? HANDLE_H : 0) + 20) * px, bottom = (belowMm + wheelBelow) * px + 70;
       const hasBack = (m.backbone && m.backbone !== 'none') || (m.pegboard && m.pegboard !== 'none') || m.wallmount;
@@ -1446,7 +1462,7 @@
         feetCol = partCol({ groupPrefix: 'Mods · base', kind: 'base & wheels', nameRe: /Feet/i, fallback: 'knob' }),
         roofMainCol = partCol({ groupPrefix: 'Roof ·', kind: 'roof', nameRe: /Roof(?! Handle)/i, fallback: 'main' }),
         roofHandleCol = partCol({ groupPrefix: 'Roof ·', kind: 'roof', nameRe: /Handle/i, fallback: 'knob' }),
-        pulloutCol = partCol({ groupPrefix: 'Mods · pull-out handle', kind: 'backbone & handles', nameRe: /Pull-out Handle$/i, fallback: 'knob' }),
+        pulloutCol = partCol({ groupPrefix: 'Mods · pull-out handle', kind: 'backbone & handles', nameRe: /Pull-out Handle(?! Lock)/i, fallback: 'knob' }),
         backboneCol = partCol({ groupPrefix: 'Mods · backbone', kind: 'backbone & handles', nameRe: /Backbone/i, fallback: 'knob' }),
         connCol = partCol({ groupPrefix: 'Mods · backbone', kind: 'backbone & handles', nameRe: /Connector/i, fallback: 'knob' }),
         stationaryCol = partCol({ groupPrefix: 'Mods · stationary handle', kind: 'backbone & handles', nameRe: /Stationary Handle/i, fallback: 'knob' }),
@@ -1553,7 +1569,7 @@
             if (roof.topHandle !== false) R(Wpx / 2 - HANDLE_W / 2 * px, ry - HANDLE_H * px, HANDLE_W * px, HANDLE_H * px, roofHandleCol, { rx: 12 });
           }
         }
-        legend.push([ry + roofH * px / 2, [{ grid: 'grid roof' + (roof.topHandle !== false ? ' + top handle' : ''), table: 'table roof', bowl: 'bowl roof', undertable: 'under-table roof', heavyweight: 'heavyweight roof' }[roof.type]]])
+        legend.push([ry + roofH * px / 2, [{ grid: 'grid roof' + (roof.topHandle !== false ? (roof.topHandleStyle === 'taller' ? ' + taller top handle (61 mm)' : ' + top handle') : ''), table: 'table roof', bowl: 'bowl roof', undertable: 'under-table roof', heavyweight: 'heavyweight roof' }[roof.type]]])
       }
       if (casters) { const cy = floorY + gap + baseH * px + feetH * px + 30 * px;[0.15, 0.85].forEach(k => { g.append(svg('line', { x1: W * k * px, y1: cy - 30 * px, x2: W * k * px, y2: cy, stroke: '#8e9296', 'stroke-width': 6 })); g.append(svg('circle', { cx: W * k * px, cy: cy, r: 25 * px, fill: 'url(#gt)', stroke: '#111' })) }); legend.push([cy, ['4 casters, M8 (hardware)']]) }
       const bb = m.backbone && m.backbone !== 'none';
@@ -1879,13 +1895,25 @@
       })
     }
 
+    function syncOptionStates() {
+      const st = state.stack;
+      $('#topHandleStyle').disabled = (st.roof.type !== 'grid' || st.roof.topHandle === false);
+      const pi = document.querySelector('[data-mod="pulloutInserts"]');
+      if (pi) pi.disabled = !st.mods.pullout;
+    }
     function collectStack() {
-      const st = state.stack; st.name = $('#name').value; st.depth = +$('#depth').value; st.roof = { type: $('#roofType').value, topHandle: $('#topHandle').checked };
+      const st = state.stack; st.name = $('#name').value; st.depth = +$('#depth').value; st.boxVersion = $('#boxVersion').value || 'upd';
+      st.roof = { type: $('#roofType').value, topHandle: $('#topHandle').checked, topHandleStyle: $('#topHandleStyle').value || 'standard' };
       document.querySelectorAll('[data-mod]').forEach(i => { st.mods[i.dataset.mod] = i.type === 'checkbox' ? i.checked : i.value });
+      syncOptionStates();
     }
     function fillStack() {
-      const st = state.stack; $('#name').value = st.name || ''; $('#depth').value = st.depth; $('#roofType').value = st.roof.type || 'none'; $('#topHandle').checked = st.roof.topHandle !== false;
-      document.querySelectorAll('[data-mod]').forEach(i => { if (i.type === 'checkbox') i.checked = !!st.mods[i.dataset.mod]; else i.value = st.mods[i.dataset.mod] || 'none' });
+      const st = state.stack; st.roof = st.roof || {}; st.mods = st.mods || {};
+      $('#name').value = st.name || ''; $('#depth').value = st.depth; $('#boxVersion').value = st.boxVersion || 'upd';
+      $('#roofType').value = st.roof.type || 'none'; $('#topHandle').checked = st.roof.topHandle !== false; $('#topHandleStyle').value = st.roof.topHandleStyle || 'standard';
+      const modDefaults = { backbone: 'none', pegboard: 'none', pulloutInserts: 'with' };
+      document.querySelectorAll('[data-mod]').forEach(i => { if (i.type === 'checkbox') i.checked = !!st.mods[i.dataset.mod]; else i.value = st.mods[i.dataset.mod] || modDefaults[i.dataset.mod] || 'none' });
+      syncOptionStates();
     }
     function renderMiniVisTargets() {
       const sel = $('#miniVisTarget'); if (!sel) return;
@@ -2620,7 +2648,7 @@
       $('#rescan').onclick = async () => { PRESETS = await (await fetch('/api/presets')).json(); renderSetup(); presetStatus() };
       $('#spoolmanBtn').onclick = async () => { changed(); $('#spoolmanStatus').textContent = 'loading…'; try { const j = await (await fetch('/api/spoolman?url=' + encodeURIComponent(state.settings.spoolman))).json(); if (j.error) throw new Error(j.error); SPOOLS = j.spools; $('#spoolmanStatus').textContent = `${SPOOLS.length} spools`; renderSetup() } catch (e) { $('#spoolmanStatus').replaceChildren(el('span', { class: 'bad' }, e.message)) } };
       $('#addLayer').onclick = () => { state.stack.layers.push(newLayer()); changed(true) };
-      $('#clear').onclick = () => { state.stack.layers = []; state.overrides = {}; state.stack.roof = { type: 'none', topHandle: true }; state.stack.mods = { backbone: 'none', pegboard: 'none' }; fillStack(); changed(true) };
+      $('#clear').onclick = () => { state.stack.layers = []; state.overrides = {}; state.stack.boxVersion = 'upd'; state.stack.roof = { type: 'none', topHandle: true, topHandleStyle: 'standard' }; state.stack.mods = { backbone: 'none', pegboard: 'none', pulloutInserts: 'with' }; fillStack(); changed(true) };
       $('#collapseAllLayers').onclick = () => { const allCol = state.stack.layers.length && state.stack.layers.every(l => l._collapsed); state.stack.layers.forEach(l => l._collapsed = !allCol); renderLayers(); save(); };
       const importLayers = layers => { state.stack.layers = layers.map(l => ({ ...newLayer(), type: l.type, layout: l.layout, height: +l.height, facades: l.facades })); state.overrides = {}; changed(true) };
       $('#importBtn').onclick = () => { try { importLayers(JSON.parse($('#importBox').value).layers) } catch (e) { alert('Could not parse: ' + e.message) } };
@@ -2664,7 +2692,7 @@
         catch (err) { st.replaceChildren(el('span', { class: 'bad' }, err.message)) }
       };
       $('#helpOn').onchange = e => { state.help = e.target.checked; save() };
-      ['#name', '#depth', '#roofType', '#topHandle', '#mode', '#groupBy', '#amsBays', '#batchExport', '#spacing', '#edge', '#wallMm', '#infill', '#secondsPerGram', '#spoolman', '#estimateFromPreset'].forEach(q => $(q).addEventListener('change', () => { changed(); if (q === '#depth') loadMini3dAssembly() }));
+      ['#name', '#depth', '#boxVersion', '#roofType', '#topHandle', '#topHandleStyle', '#mode', '#groupBy', '#amsBays', '#batchExport', '#spacing', '#edge', '#wallMm', '#infill', '#secondsPerGram', '#spoolman', '#estimateFromPreset'].forEach(q => $(q).addEventListener('change', () => { changed(); if (q === '#depth') loadMini3dAssembly() }));
       $('#mergeParts').onchange = e => { state.merge = e.target.checked; save(); renderBom() };
       $('#miniVisTarget')?.addEventListener('change', () => loadMini3dAssembly());
       document.querySelectorAll('[data-mod]').forEach(i => i.addEventListener('change', () => changed()));
