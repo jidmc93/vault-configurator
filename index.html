@@ -1010,7 +1010,7 @@
     const el = (t, a = {}, ...c) => { const n = document.createElement(t); for (const [k, v] of Object.entries(a)) { if (k === 'class') n.className = v; else if (k.startsWith('on')) n[k] = v; else if (v !== undefined && v !== null) n.setAttribute(k, v) } for (const x of c) n.append(x); return n };
     const svg = (t, a = {}, ...c) => { const n = document.createElementNS('http://www.w3.org/2000/svg', t); for (const [k, v] of Object.entries(a)) n.setAttribute(k, v); for (const x of c) n.append(x); return n };
     let META = null, PRESETS = null, SPOOLS = [], state = null, bom = null, timer = null;
-    const JUANI_INVENTORY = [
+    let JUANI_INVENTORY = [
       { id: 'sunlu_bone', vendor: 'SUNLU', material: 'PLA+', name: 'Bone White', color: '#EDE6D6', remaining_g: 4000, start_g: 4000, price_kg: 229.48, n: 4 },
       { id: 'sunlu_olive', vendor: 'SUNLU', material: 'PLA+', name: 'Olive Green', color: '#5F6B4E', remaining_g: 4000, start_g: 4000, price_kg: 229.48, n: 4 },
       { id: 'sunlu_coffee', vendor: 'SUNLU', material: 'PLA+', name: 'Coffee Brown', color: '#4F3829', remaining_g: 4000, start_g: 4000, price_kg: 229.48, n: 4 },
@@ -2143,11 +2143,13 @@
     function buildTwoColInventory(filamentCardFn, hardwareCardFn) {
       const twoCol = el('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:28px;align-items:start;' });
 
-      const leftCol = el('div', {}, el('div', { style: 'font-size:12px;font-weight:700;color:var(--text);letter-spacing:.14em;margin-bottom:10px;border-bottom:1px solid var(--line);padding-bottom:6px;display:flex;justify-content:space-between;' }, el('span', {}, 'FILAMENT'), el('span', { style: 'color:var(--muted);font-weight:500;font-size:11px;' }, '28 kg Total')));
-      ['PLA+', 'PETG'].forEach(cat => {
+      const totAllKg = JUANI_INVENTORY.reduce((a, s) => a + (s.remaining_g ?? s.start_g) / 1000, 0);
+      const leftCol = el('div', {}, el('div', { style: 'font-size:12px;font-weight:700;color:var(--text);letter-spacing:.14em;margin-bottom:10px;border-bottom:1px solid var(--line);padding-bottom:6px;display:flex;justify-content:space-between;' }, el('span', {}, 'FILAMENT'), el('span', { style: 'color:var(--muted);font-weight:500;font-size:11px;' }, `${totAllKg.toFixed(1).replace(/\.0$/, '')} kg Total`)));
+      const mats = [...new Set(JUANI_INVENTORY.map(s => s.material))];
+      mats.forEach(cat => {
         const list = JUANI_INVENTORY.filter(s => s.material === cat);
-        const totKg = list.reduce((a, s) => a + s.start_g / 1000, 0);
-        leftCol.append(el('div', { style: 'font-size:11px;font-weight:700;color:var(--accent);margin:14px 0 8px;text-transform:uppercase;letter-spacing:.06em;' }, `${cat} · ${totKg} kg In Stock`));
+        const totKg = list.reduce((a, s) => a + (s.remaining_g ?? s.start_g) / 1000, 0);
+        leftCol.append(el('div', { style: 'font-size:11px;font-weight:700;color:var(--accent);margin:14px 0 8px;text-transform:uppercase;letter-spacing:.06em;' }, `${cat} · ${totKg.toFixed(1).replace(/\.0$/, '')} kg In Stock`));
         const grid = el('div', { style: 'display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;' });
         list.forEach(sp => grid.append(filamentCardFn(sp)));
         leftCol.append(grid);
@@ -2170,7 +2172,7 @@
       const box = $('#inventoryNowGrid'); if (!box) return; box.replaceChildren();
       box.append(buildTwoColInventory(
         sp => {
-          const kg = sp.start_g / 1000; const bp = stockBarProps(kg);
+          const kg = (sp.remaining_g ?? sp.start_g) / 1000; const bp = stockBarProps(kg);
           return filamentCardShell(sp.color, [
             el('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:6px;' },
               el('strong', { style: 'font-size:12px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;' }, sp.name),
@@ -2225,8 +2227,9 @@
       });
       const shortages = [];
       JUANI_INVENTORY.forEach(sp => {
+        const avail = sp.remaining_g ?? sp.start_g;
         const used = spoolUsage[sp.id] || 0;
-        if (used > sp.start_g) shortages.push({ sp, shortG: used - sp.start_g });
+        if (used > avail) shortages.push({ sp, shortG: used - avail });
       });
 
       const hwList = (bom && bom.hardware) || [];
@@ -2235,7 +2238,8 @@
         stackInv.replaceChildren();
         stackInv.append(buildTwoColInventory(
           sp => {
-            const used = spoolUsage[sp.id] || 0; const remaining = Math.max(0, sp.start_g - used); const remKg = remaining / 1000;
+            const avail = sp.remaining_g ?? sp.start_g;
+            const used = spoolUsage[sp.id] || 0; const remaining = Math.max(0, avail - used); const remKg = remaining / 1000;
             const bp = stockBarProps(remKg);
             return filamentCardShell(sp.color, [
               el('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:6px;' },
@@ -2243,7 +2247,7 @@
                 el('span', { style: 'font-size:10px;color:#8b949e;flex-shrink:0;' }, sp.material)),
               el('div', { style: 'display:flex;justify-content:space-between;font-size:11px;' },
                 el('span', { style: `color:${used > 0 ? '#f0883e' : '#8b949e'}` }, used > 0 ? `Used: ${Math.round(used)}g` : 'Unused'),
-                el('strong', { style: used > sp.start_g ? 'color:#ef4444' : '' }, used > sp.start_g ? `SHORT ${Math.round(used - sp.start_g)}g!` : `${remKg.toFixed(2)} kg left`)),
+                el('strong', { style: used > avail ? 'color:#ef4444' : '' }, used > avail ? `SHORT ${Math.round(used - avail)}g!` : `${remKg.toFixed(2)} kg left`)),
               el('div', { style: 'background:#1f242c;height:5px;border-radius:99px;overflow:hidden;border:1px solid #2d333b;' },
                 el('div', { style: `background:${bp.c};height:100%;width:${bp.w.toFixed(1)}%;border-radius:99px;transition:width .2s;` }))
             ]);
@@ -2704,6 +2708,7 @@
         if (!META.files) document.body.prepend(el('div', { style: 'background:#b3261e;color:#fff;padding:10px 16px;font-weight:600' }, 'No VAULT archive found: no STL files are indexed. Close the window, delete archive-path.txt and start again to choose the folder holding "01. DRAWERS" (Docker: mount it at /archive).'));
         $('#helpOn').checked = state.help !== false; if (state.settings.spoolman) $('#spoolmanBox').open = true;
         if (!META.local) { $('#presetUpload').style.display = ''; presetStatus() }
+        try { const inv = await (await fetch('/api/inventory')).json(); if (inv.spools && inv.spools.length) JUANI_INVENTORY = inv.spools; } catch { }
         if (!SPOOLS.length) SPOOLS = JUANI_INVENTORY;
         fillStack(); renderMiniVisTargets(); renderInventoryNow(); renderSetup(); renderLayers(); drawSchematic(); showTab(state.tab); compute(); loadMini3dAssembly();
         if (state.settings.spoolman) { try { const j = await (await fetch('/api/spoolman?url=' + encodeURIComponent(state.settings.spoolman))).json(); if (j.spools) { SPOOLS = j.spools; $('#spoolmanStatus').textContent = `${SPOOLS.length} spools`; renderSetup() } } catch { } }

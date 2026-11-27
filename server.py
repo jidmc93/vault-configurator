@@ -1,4 +1,5 @@
 """Local web server for the VAULT configurator.  Run:  python server.py  (opens the browser)."""
+import csv
 import io
 import json
 import os
@@ -21,6 +22,59 @@ DEFAULT_OUT = os.path.join(HERE, "output")
 OUT_ROOT = os.path.abspath(os.environ.get("VAULT_OUTPUT") or DEFAULT_OUT)
 STACKS_ROOT = os.path.abspath(os.environ.get("VAULT_STACKS") or os.path.join(OUT_ROOT, "_Saved_JSON_Stacks"))
 TEST_OUT_ROOT = os.path.abspath(os.environ.get("VAULT_TEST_OUTPUT") or OUT_ROOT)
+INVENTORY_CSV = os.environ.get("VAULT_INVENTORY_CSV") or os.path.normpath(os.path.join(HERE, "..", "..", "data", "studio_inventory.csv"))
+INVENTORY_FIELDS = ["spool_id", "vendor", "material", "color_name", "hex_color", "spool_type",
+                    "spools_count", "start_g", "remaining_g", "price_mxn_kg", "status"]
+
+
+def load_inventory():
+    """Read studio filament inventory from studio_inventory.csv if present."""
+    if not os.path.isfile(INVENTORY_CSV):
+        return []
+    spools = []
+    with open(INVENTORY_CSV, newline="", encoding="utf-8") as f:
+        for r in csv.DictReader(f):
+            if not (r.get("spool_id") or "").strip():
+                continue
+            spools.append({
+                "id": r["spool_id"].strip(),
+                "vendor": (r.get("vendor") or "").strip(),
+                "material": (r.get("material") or "").strip(),
+                "name": (r.get("color_name") or "").strip(),
+                "color": (r.get("hex_color") or "#888888").strip(),
+                "spool_type": (r.get("spool_type") or "").strip(),
+                "n": int(float(r.get("spools_count") or 1)),
+                "start_g": float(r.get("start_g") or 0),
+                "remaining_g": float(r.get("remaining_g") or r.get("start_g") or 0),
+                "price_kg": float(r.get("price_mxn_kg") or 0),
+                "status": (r.get("status") or "In Stock").strip(),
+            })
+    return spools
+
+
+def save_inventory(spools):
+    """Persist studio filament inventory back to studio_inventory.csv, preserving symlinks."""
+    target = os.path.realpath(INVENTORY_CSV)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    tmp = target + ".tmp"
+    with open(tmp, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=INVENTORY_FIELDS)
+        w.writeheader()
+        for sp in spools:
+            w.writerow({
+                "spool_id": sp.get("id", ""),
+                "vendor": sp.get("vendor", ""),
+                "material": sp.get("material", ""),
+                "color_name": sp.get("name", ""),
+                "hex_color": sp.get("color", "#888888"),
+                "spool_type": sp.get("spool_type", ""),
+                "spools_count": sp.get("n", 1),
+                "start_g": int(round(float(sp.get("start_g", 0)))),
+                "remaining_g": int(round(float(sp.get("remaining_g", sp.get("start_g", 0))))),
+                "price_mxn_kg": f"{float(sp.get('price_kg', 0)):.2f}",
+                "status": sp.get("status", "In Stock"),
+            })
+    os.replace(tmp, target)
 sys.path.insert(0, HERE)
 import assets_bootstrap  # noqa: E402
 import version  # noqa: E402
@@ -342,6 +396,8 @@ class Handler(SimpleHTTPRequestHandler):
                                    "build": BUILD, "assets": assets_bootstrap.count(os.path.join(HERE, "assets")), "local": self.local()})
         if self.path == "/api/progress":
             return self.send_json(PROGRESS)
+        if self.path == "/api/inventory":
+            return self.send_json({"source": os.path.basename(INVENTORY_CSV), "exists": os.path.isfile(INVENTORY_CSV), "spools": load_inventory()})
         if self.path == "/api/presets":
             out = {}
             for k, v in presets.SLICERS.items():
@@ -427,6 +483,11 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json({"ok": True})
             if self.path == "/api/presets_upload":  # {"files": {"BambuStudio/user/…/x.json": text}} from a folder picked in the browser
                 return self.send_json(presets.save_upload(body["files"]))
+            if self.path == "/api/inventory":
+                if not self.local():
+                    return self.send_json({"error": "only from the computer running the tool"}, 403)
+                save_inventory(body.get("spools") or [])
+                return self.send_json({"ok": True, "spools": load_inventory()})
         except Exception as e:  # surface errors in the UI instead of a silent 500
             import traceback
             traceback.print_exc()

@@ -36,6 +36,17 @@ def every_stack():
                 for bb, pb in itertools.product(("none", "wide", "universal"), ("none", "ussa", "ikea")):
                     yield {"depth": depth, "layers": [base, dict(base)], "mods": {"base": 1, "wheels": 1, "feet": 1, "casters": 1, "backbone": bb,
                                                                                    "pullout": 1, "stationary": 1, "connectors": 1, "pegboard": pb, "wallmount": 1}}
+    # Exercise Nov 2026 optional archive variants (original boxes, bolt cover, taller top handle, no-heat-insert pullouts)
+    for depth in (3, 4, 5, 6, 7):
+        for layout in ("S", "M", "L"):
+            for h in (1, 2, 4):
+                yield {"depth": depth, "boxVersion": "original",
+                       "layers": [{"type": "Drawers", "layout": layout, "height": h, "facades": [[h]], "boltCover": True}]}
+    yield {"depth": 3, "layers": [{"type": "Drawers", "layout": "S", "height": 1, "facades": [[1]]}],
+           "roof": {"type": "grid", "topHandle": True, "topHandleStyle": "taller"}}
+    for layout in ("L", "XL"):
+        yield {"depth": 3, "layers": [{"type": "Drawers", "layout": layout, "height": 1, "facades": [[1]]}],
+               "mods": {"backbone": "none", "pegboard": "none", "pullout": 1, "pulloutInserts": "none"}}
 
 
 def main():
